@@ -459,10 +459,14 @@ end;
 $$;
 
 -- Retur eller makulering i kassan: lägger tillbaka det som den ursprungliga
--- försäljningen drog. Saknas originalet loggas händelsen i pos_unmatched_events.
+-- försäljningen drog. p_quantity = antal flaskor (flaskförsäljning) eller cl
+-- (glasförsäljning). Utan p_quantity återställs allt som inte redan har
+-- returnerats. Det går aldrig att returnera mer än som såldes.
+-- Saknas originalet loggas händelsen i pos_unmatched_events.
 create or replace function public.record_pos_refund(
   p_original_external_ref text,
-  p_external_ref          text
+  p_external_ref          text,
+  p_quantity              numeric default null
 )
 returns jsonb
 language plpgsql
@@ -470,10 +474,11 @@ security definer
 set search_path = public
 as $$
 declare
-  o       public.inventory_movements;
-  w       public.wines;
-  v_id    uuid;
-  v_back  numeric;
+  o           public.inventory_movements;
+  w           public.wines;
+  v_id        uuid;
+  v_remaining numeric;
+  v_back_cl   numeric;
 begin
   perform public.require_staff_or_service();
 
@@ -483,25 +488,43 @@ begin
   if not found then
     insert into public.pos_unmatched_events (external_ref, reason, payload)
     values (p_external_ref, 'refund_original_missing',
-            jsonb_build_object('original_external_ref', p_original_external_ref));
+            jsonb_build_object('original_external_ref', p_original_external_ref, 'quantity', p_quantity));
     return jsonb_build_object('matched', false, 'duplicate', false);
   end if;
 
   w := public.lock_wine(o.wine_id);
 
-  select id into v_id from public.inventory_movements
-   where external_ref = p_external_ref or (refers_to = o.id and movement_type = 'pos_refund')
-   limit 1;
-  if found then
-    return public.stock_result(o.wine_id, v_id, true) || jsonb_build_object('matched', true);
+  if p_external_ref is not null then
+    select id into v_id from public.inventory_movements where external_ref = p_external_ref;
+    if found then
+      return public.stock_result(o.wine_id, v_id, true) || jsonb_build_object('matched', true);
+    end if;
   end if;
 
-  v_back := -o.quantity_cl;
+  -- Kvar att returnera, i cl.
+  select -o.quantity_cl - coalesce(sum(m.quantity_cl), 0) into v_remaining
+    from public.inventory_movements m
+   where m.refers_to = o.id and m.movement_type = 'pos_refund';
+
+  if p_quantity is null then
+    v_back_cl := v_remaining;
+  elsif p_quantity <= 0 then
+    raise exception 'Antalet måste vara större än 0' using errcode = '22023';
+  elsif o.movement_type = 'pos_sale_bottle' then
+    v_back_cl := least(p_quantity * w.bottle_size_cl, v_remaining);
+  else
+    v_back_cl := least(p_quantity, v_remaining);
+  end if;
+
+  if v_back_cl <= 0 then
+    return public.stock_result(o.wine_id, null, true) || jsonb_build_object('matched', true);
+  end if;
+
   if o.movement_type = 'pos_sale_bottle' then
     -- Hela flaskor tillbaka till förseglat lager.
-    w.stock_bottles_sealed := w.stock_bottles_sealed + round(v_back / w.bottle_size_cl)::int;
+    w.stock_bottles_sealed := w.stock_bottles_sealed + round(v_back_cl / w.bottle_size_cl)::int;
   else
-    w.stock_open_cl := w.stock_open_cl + v_back;
+    w.stock_open_cl := w.stock_open_cl + v_back_cl;
   end if;
 
   update public.wines
@@ -511,7 +534,7 @@ begin
   insert into public.inventory_movements
     (wine_id, movement_type, quantity_cl, external_ref, refers_to, note)
   values
-    (o.wine_id, 'pos_refund', v_back, p_external_ref, o.id, 'Retur av ' || p_original_external_ref)
+    (o.wine_id, 'pos_refund', v_back_cl, p_external_ref, o.id, 'Retur av ' || p_original_external_ref)
   returning id into v_id;
 
   return public.stock_result(o.wine_id, v_id, false) || jsonb_build_object('matched', true);
@@ -650,7 +673,8 @@ $$;
 -- =============================================================================
 
 -- Väljer det minsta lediga bordet. p_online_only = true för gästbokningar.
--- Önskad zon först, annars inomhus. Uteservering bara under säsong.
+-- Önskad zon först, annars inomhus. Uteservering bara under säsong, även för
+-- personal (som kan välja ett utebord uttryckligen med p_table_id).
 create or replace function public.pick_table(
   p_date           date,
   p_start          time,
@@ -671,7 +695,6 @@ as $$
     and t.capacity >= p_party_size
     and (not p_online_only or t.bookable_online)
     and (t.zone = 'indoor'
-         or not p_online_only
          or (s.outdoor_season_start is not null and s.outdoor_season_end is not null
              and p_date between s.outdoor_season_start and s.outdoor_season_end))
     and not exists (
@@ -742,6 +765,12 @@ begin
   if coalesce(btrim(p_guest_phone), '') = '' then
     raise exception 'Telefonnummer krävs' using errcode = '22023';
   end if;
+  -- Längdgränser: anon-nyckeln är publik, så RPC:n kan anropas direkt.
+  if length(p_guest_name) > 100 or length(p_guest_email) > 254 or length(p_guest_phone) > 30
+     or length(coalesce(p_notes, '')) > 500 then
+    raise exception 'För lång text (namn högst 100, e-post 254, telefon 30, anteckning 500 tecken)'
+      using errcode = '22023';
+  end if;
   if p_date is null or p_start_time is null or p_party_size is null or p_party_size < 1 then
     raise exception 'Datum, tid och antal gäster krävs' using errcode = '22023';
   end if;
@@ -768,6 +797,15 @@ begin
   v_end := least(p_start_time + make_interval(mins => s.sitting_minutes), s.closing_time);
 
   perform pg_advisory_xact_lock(hashtext('booking:' || p_date::text));
+
+  -- Skydd mot massbokning: högst två aktiva bokningar per e-post eller telefon och dag.
+  if (select count(*) from public.bookings b
+       where b.booking_date = p_date
+         and b.status in ('confirmed', 'waitlist')
+         and (b.guest_email = lower(btrim(p_guest_email)) or b.guest_phone = btrim(p_guest_phone))) >= 2 then
+    raise exception 'Du har redan två bokningar den dagen. Ring oss om du vill boka fler.' using errcode = '22023';
+  end if;
+
   v_table := public.pick_table(p_date, p_start_time, v_end, p_party_size, p_preferred_zone, true);
 
   insert into public.bookings
@@ -1086,6 +1124,24 @@ create policy bookings_admin_delete on public.bookings
 -- funktioner. Här stängs allt först och öppnas sedan funktion för funktion.
 revoke execute on all functions in schema public from public, anon, authenticated;
 
+-- Även funktioner som skapas i senare migrationer ska vara stängda tills de
+-- öppnas uttryckligen med grant.
+-- PUBLIC:s körrätt kommer från de globala standardrättigheterna och kan bara tas
+-- bort globalt. Schemat extensions får tillbaka den så att tillägg som
+-- aktiveras senare fungerar som vanligt.
+alter default privileges revoke execute on functions from public;
+alter default privileges in schema public revoke execute on functions from anon, authenticated;
+alter default privileges in schema extensions grant execute on functions to public;
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'supabase_admin') then
+    execute 'alter default privileges for role supabase_admin in schema public revoke execute on functions from anon, authenticated';
+  end if;
+exception when insufficient_privilege then
+  raise notice 'Kunde inte ändra standardrättigheter för supabase_admin: %', sqlerrm;
+end;
+$$;
+
 -- Hjälpfunktioner som RLS-policies anropar.
 grant execute on function public.is_staff(), public.is_admin(), public.is_service_role()
   to anon, authenticated, service_role;
@@ -1101,7 +1157,7 @@ grant execute on function
 grant execute on function
   public.record_glass_sale(uuid, numeric, text, numeric),
   public.record_bottle_sale(uuid, int, text, numeric),
-  public.record_pos_refund(text, text),
+  public.record_pos_refund(text, text, numeric),
   public.record_stock_movement(uuid, public.movement_type, int, numeric, text),
   public.submit_inventory_count(date, jsonb),
   public.staff_create_booking(date, time, int, text, text, text, text, uuid, public.booking_status, time)

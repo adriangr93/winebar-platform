@@ -11,7 +11,7 @@ Plattformen **ersätter inte** kassasystem, kortinlösen, bokföring, lön eller
 Första steget är klart: databasen och mappstrukturen. Inget gränssnitt är byggt än.
 
 - `supabase/migrations/0001_initial_schema.sql`: tabeller, enums, index, triggers, RLS och alla RPC:er
-- `supabase/tests/`: pgTAP-tester (72 st)
+- `supabase/tests/`: pgTAP-tester (81 st)
 - `app/`, `lib/`, `components/`: mappstruktur med en README per mapp som beskriver vad som ska byggas där
 - `docs/superpowers/specs/`: designen, `docs/drift.md`: driftmanual
 
