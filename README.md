@@ -8,12 +8,24 @@ Plattformen **ersätter inte** kassasystem, kortinlösen, bokföring, lön eller
 
 ## Läget just nu
 
-Första steget är klart: databasen och mappstrukturen. Inget gränssnitt är byggt än.
+Klart: databasen, vinlistan och vinregistret. Bokning, lager/inventering och marginalöversikt byggs i den ordningen.
 
-- `supabase/migrations/0001_initial_schema.sql`: tabeller, enums, index, triggers, RLS och alla RPC:er
-- `supabase/tests/`: pgTAP-tester (81 st)
-- `app/`, `lib/`, `components/`: mappstruktur med en README per mapp som beskriver vad som ska byggas där
+| Sida | Vem | Vad |
+|---|---|---|
+| `/menu` | gäst (QR-koden) | vinlistan per stil, filter, smakprofil |
+| `/menu/guide` | gäst | tre frågor som ger 2–3 förslag på glas |
+| `/login` | personal, ägare | inloggning med e-post och lösenord |
+| `/admin/wines` | ägare | vinregistret: sök, skapa, ändra, lägg till flaskor, dölj/visa |
+| `/admin/wines/import` | ägare | importera viner från Excel (.xlsx) eller CSV med förhandsvisning |
+
+- `supabase/migrations/`: tabeller, enums, index, triggers, RLS och alla RPC:er
+- `supabase/tests/`: pgTAP-tester för databasen (93 st)
+- `lib/**/*.test.ts`: enhetstester (Vitest), `e2e/`: webbläsartester (Playwright)
 - `docs/superpowers/specs/`: designen, `docs/drift.md`: driftmanual
+
+### Importfilen
+
+Första raden ska vara rubriker. Kolumnerna känns igen på svenska och engelska namn (t.ex. "Artikelnummer"/"SKU", "Pris flaska", "Inköpspris", "Antal flaskor") och kan ändras på sidan innan något sparas. Artikelnumret i kassan är nyckeln: finns det redan uppdateras vinet, annars skapas det. Tomma celler ändrar ingenting, viner som saknas i filen lämnas orörda och "Antal flaskor" läggs till som inleverans. Allt sparas i en transaktion, högst 500 rader per import.
 
 ## Så hänger det ihop
 
@@ -37,12 +49,27 @@ Roller: gäst (ingen inloggning), `staff` och `admin` (tabellen `staff_profiles`
 Kräver Docker och Node 20+.
 
 ```bash
-npx supabase start             # startar lokal Supabase, kör migrationen och seed.sql
-scripts/test-db.sh             # kör pgTAP-testerna
-cp .env.example .env.local     # fyll i nycklarna som `supabase start` skriver ut
+npm install
+npx supabase start             # lokal Supabase, kör migrationerna och seed.sql
+cp .env.example .env.local     # fyll i URL och ANON_KEY som `supabase start` skriver ut
+npm run dev                    # http://localhost:3000/menu
 ```
 
-Generera TypeScript-typer: `npx supabase gen types typescript --local > lib/types/database.ts`
+Seed-datan skapar två testkonton, **bara lokalt**: `admin@vinbar.test` / `admin-lokal-123` (ägare) och `personal@vinbar.test` / `personal-lokal-123` (personal).
+
+Tester:
+
+```bash
+npm test                       # enhetstester (Vitest)
+scripts/test-db.sh             # databastester (pgTAP), egen Docker-container
+npx supabase db reset && npm run test:e2e   # webbläsartester mot lokal Supabase
+```
+
+Om Playwright inte hittar sin webbläsare: `npx playwright install chromium`, eller sätt `PW_CHROMIUM_PATH` till en befintlig Chromium.
+
+Generera TypeScript-typer efter en ny migration: `npx supabase gen types typescript --local > lib/types/database.ts`
+
+Personal och ägare läggs till i produktion så här: skapa användaren i Supabase Studio (Authentication → Add user) och lägg till en rad i `staff_profiles` med `role` = `staff` eller `admin`. Se `docs/drift.md`.
 
 ## Driftsätta
 

@@ -50,3 +50,33 @@ insert into public.wine_costs (wine_id, purchase_price_ex_vat)
 select id, case pos_sku when 'V001' then 110 when 'V002' then 105 when 'V003' then 130
                         when 'V004' then 95 else 55 end
 from w;
+
+-- Smakprofil (1–5) för guiden.
+update public.wines w set body = v.body, sweetness = v.sweet, acidity = v.acid
+from (values ('V001', 2, 1, 5), ('V002', 2, 1, 4), ('V003', 3, 1, 3), ('V004', 2, 1, 3), ('V005', 2, 3, 4))
+  as v(sku, body, sweet, acid)
+where w.pos_sku = v.sku;
+
+-- Testanvändare för lokal utveckling och E2E. ENDAST lokalt: seed.sql körs aldrig mot produktion.
+-- admin@vinbar.test / admin-lokal-123 (admin), personal@vinbar.test / personal-lokal-123 (staff)
+do $$
+declare
+  u record;
+begin
+  for u in select * from (values
+      ('00000000-0000-4000-8000-0000000000a1'::uuid, 'admin@vinbar.test', 'admin-lokal-123', 'Admin', 'admin'::public.app_role),
+      ('00000000-0000-4000-8000-0000000000b2'::uuid, 'personal@vinbar.test', 'personal-lokal-123', 'Personal', 'staff'::public.app_role)
+    ) as t(id, email, pw, name, role)
+  loop
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                            confirmation_token, recovery_token, email_change, email_change_token_new)
+    values ('00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authenticated', u.email,
+            extensions.crypt(u.pw, extensions.gen_salt('bf')), now(),
+            '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', '');
+    insert into auth.identities (id, user_id, provider_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+    values (gen_random_uuid(), u.id, u.id::text, jsonb_build_object('sub', u.id::text, 'email', u.email),
+            'email', now(), now(), now());
+    insert into public.staff_profiles (user_id, display_name, role) values (u.id, u.name, u.role);
+  end loop;
+end $$;
