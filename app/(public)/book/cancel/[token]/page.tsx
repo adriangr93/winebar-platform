@@ -28,6 +28,8 @@ export default async function CancelPage({ params }: PageProps<"/book/cancel/[to
           </div>
           {cancellable ? (
             <CancelForm token={token} label={info.status === "waitlist" ? "Ja, ta bort mig från väntelistan" : "Ja, avboka bordet"} />
+          ) : info.status === "cancelled" ? (
+            <p className="text-muted">Bokningen är avbokad.</p>
           ) : (
             <p className="text-muted">Den här bokningen kan inte avbokas här. Ring oss om något har ändrats.</p>
           )}

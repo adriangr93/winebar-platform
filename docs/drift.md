@@ -45,7 +45,7 @@ Ett negativt `stock_open_cl` betyder att kassan sålt mer än plattformen trodde
 
 ## Lägga in en bokning manuellt
 
-Personalens funktion följer inte reglerna för öppettider och gästantal, men kan aldrig dubbelboka ett bord:
+I vanliga fall: `/admin/bookings` → "Ny bokning eller walk-in". Om sidan inte fungerar, skriv bokningen på papperslistan och lägg in den i Supabase Studio (SQL Editor) när det går. Personalens funktion följer inte reglerna för öppettider och gästantal, men kan aldrig dubbelboka ett bord:
 
 ```sql
 select staff_create_booking('2027-03-12', '19:00', 6, 'Svensson', null, '0701234567', 'Ringde in');
@@ -56,6 +56,14 @@ select staff_create_booking(current_date, '20:15', 2, 'Walk-in', p_status => 'se
 ## Väntelistan
 
 Väntelistan flyttas inte upp automatiskt. När någon avbokar syns det i `/admin/bookings`. Ring eller mejla nästa gäst och flytta bokningen till ett bord (`update bookings set table_id = ..., status = 'confirmed'`).
+
+## Bekräftelsemejl
+
+Mejlen skickas med Resend. Kräver `RESEND_API_KEY` och `BOOKING_FROM_EMAIL` i Vercel, och att avsändardomänen är verifierad i Resend (DNS-poster hos domänleverantören). Utan nyckel sparas bokningen ändå och mejlet skrivs bara till loggen i Vercel. Ett mejlfel stoppar aldrig en bokning. `NEXT_PUBLIC_SITE_URL` måste vara den riktiga adressen, annars pekar avbokningslänken fel.
+
+## Öppettider och sittningstid
+
+Ändras i Supabase Studio → Table Editor → `venue_settings` (en rad): `opening_time`, `last_booking_time`, `closing_time`, `sitting_minutes`, `slot_minutes` (steg mellan tider på /book), `open_weekdays` (1 = måndag … 7 = söndag), `max_party_size`, `outdoor_season_start/end`. Ändringen syns direkt på /book.
 
 ## GDPR-gallring
 

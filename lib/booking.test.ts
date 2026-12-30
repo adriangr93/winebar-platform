@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, bookingSchema, formatDateSv, formatTime, isLikelyBot, parseBookingForm, todayIn } from "./booking";
+import { addDays, bookingSchema, formatDateSv, formatTime, isLikelyBot, parseBookingForm, parseStaffBookingForm, todayIn } from "./booking";
 
 describe("datum och tid", () => {
   it("räknar dagens datum i Stockholm, inte UTC", () => {
@@ -48,5 +48,24 @@ describe("bokningsformuläret", () => {
   });
   it("zon är valfri", () => {
     expect(bookingSchema.safeParse({ ...base, party: 2, zone: "" }).success).toBe(true);
+  });
+});
+
+
+describe("personalens bokning", () => {
+  const fd = (o: Record<string, string>) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.set(k, v); return f; };
+  it("telefonbokning kräver namn, datum, tid och antal men inte e-post", () => {
+    const r = parseStaffBookingForm(fd({ date: "2027-01-08", time: "19:00", party: "10", name: "Stora sällskapet", phone: "", email: "", notes: "", table_id: "", walk_in: "" }), "20:12");
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data).toMatchObject({ party: 10, email: null, phone: null, table_id: null, status: "confirmed", time: "19:00" });
+  });
+  it("walk-in får tiden nu och status till bords", () => {
+    const r = parseStaffBookingForm(fd({ date: "2027-01-08", time: "", party: "2", name: "", phone: "", email: "", notes: "", table_id: "00000000-0000-4000-8000-000000000001", walk_in: "on" }), "20:12");
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data).toMatchObject({ time: "20:12", status: "seated", name: "Walk-in", table_id: "00000000-0000-4000-8000-000000000001" });
+  });
+  it("ogiltig e-post ger fel", () => {
+    const r = parseStaffBookingForm(fd({ date: "2027-01-08", time: "19:00", party: "2", name: "A", phone: "", email: "x", notes: "", table_id: "", walk_in: "" }), "20:12");
+    expect(r.success).toBe(false);
   });
 });

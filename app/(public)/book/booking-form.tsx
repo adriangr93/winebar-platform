@@ -15,7 +15,7 @@ export function BookingForm({ date, time, party, zone, waitlist, summary }: Prop
   return (
     <form action={action} className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-4" noValidate>
       <p className="text-[15px]">
-        <span className="font-semibold">{summary}</span>
+        <span className="block font-semibold first-letter:uppercase">{summary}</span>
         {waitlist && <span className="block text-sm text-accent">Fullt just nu. Du ställer dig på väntelistan och vi hör av oss om ett bord blir ledigt.</span>}
       </p>
       <input type="hidden" name="date" value={date} />

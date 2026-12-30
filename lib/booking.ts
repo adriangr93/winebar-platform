@@ -72,3 +72,42 @@ export const STATUS_SV = {
   cancelled: "Avbokad",
   no_show: "Uteblev",
 } as const;
+
+const optional = z.string().trim().transform((s) => (s === "" ? null : s));
+
+export const staffBookingSchema = z.object({
+  date: z.string().refine(isIsoDate, "Välj ett datum"),
+  time: z.string().regex(/^\d{2}:\d{2}$/, "Välj en tid"),
+  party: z.coerce.number().int("Ange antal").min(1, "Ange antal").max(20, "Högst 20"),
+  name: z.string().trim().min(1, "Fyll i namn").max(100, "Högst 100 tecken"),
+  email: optional.pipe(z.string().email("Ogiltig e-post").max(254).nullable()),
+  phone: optional.pipe(z.string().max(30, "För långt").nullable()),
+  notes: optional.pipe(z.string().max(500, "Högst 500 tecken").nullable()),
+  table_id: optional.pipe(z.string().uuid("Välj bord").nullable()),
+  status: z.enum(["confirmed", "seated"]),
+});
+export type StaffBookingInput = z.infer<typeof staffBookingSchema>;
+
+// Walk-in: tiden är nu, status Till bords, och namnet får vara tomt.
+export function parseStaffBookingForm(fd: FormData, nowTime: string):
+  | { success: true; data: StaffBookingInput }
+  | { success: false; errors: Partial<Record<keyof StaffBookingInput, string>> } {
+  const get = (k: string) => String(fd.get(k) ?? "");
+  const walkIn = get("walk_in") === "on";
+  const raw = {
+    date: get("date"),
+    time: walkIn ? nowTime : get("time"),
+    party: get("party"),
+    name: walkIn && get("name").trim() === "" ? "Walk-in" : get("name"),
+    email: get("email"),
+    phone: get("phone"),
+    notes: get("notes"),
+    table_id: get("table_id"),
+    status: walkIn ? "seated" : "confirmed",
+  };
+  const r = staffBookingSchema.safeParse(raw);
+  if (r.success) return { success: true, data: r.data };
+  const errors: Partial<Record<keyof StaffBookingInput, string>> = {};
+  for (const i of r.error.issues) errors[i.path[0] as keyof StaffBookingInput] ??= i.message;
+  return { success: false, errors };
+}

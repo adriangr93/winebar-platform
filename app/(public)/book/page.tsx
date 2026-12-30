@@ -51,7 +51,7 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
         <label className="flex flex-col gap-1.5 text-sm font-medium text-muted">
           Plats
           <select name="zone" defaultValue={zone} className="min-h-11 rounded-xl border border-line bg-bg px-3 text-[15px] text-fg">
-            <option value="">Spelar ingen roll</option>
+            <option value="">Valfri</option>
             <option value="indoor">Inne</option>
             {outdoorOpen && <option value="outdoor">Ute</option>}
           </select>
@@ -79,7 +79,7 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
                       aria-current={on ? "true" : undefined}
                       className={`flex min-h-12 flex-col items-center justify-center rounded-xl border text-[15px] no-underline ${on ? "border-accent bg-accent text-bg hover:text-bg" : x.available ? "border-line text-fg hover:text-fg" : "border-dashed border-line text-faint hover:text-muted"}`}
                     >
-                      <span className="font-semibold">{t}</span>
+                      <span className={`font-semibold ${on ? "text-bg" : ""}`}>{t}</span>
                       {!x.available && <span className="text-[11px]">väntelista</span>}
                     </Link>
                   </li>

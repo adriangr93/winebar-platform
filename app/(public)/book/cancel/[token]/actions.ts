@@ -1,6 +1,5 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { createPublicClient } from "@/lib/supabase/public";
 
 export type CancelState = { done?: boolean; message?: string };
@@ -15,6 +14,5 @@ export async function cancelBooking(_prev: CancelState, fd: FormData): Promise<C
     return { message: "Avbokningen gick inte igenom. Ring oss gärna." };
   }
   if (!data) return { message: "Bokningen kan inte avbokas längre. Ring oss om något har ändrats." };
-  revalidatePath(`/book/cancel/${token}`);
   return { done: true };
 }
