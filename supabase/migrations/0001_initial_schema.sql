@@ -104,13 +104,32 @@ as $$
   );
 $$;
 
--- true för kassans webhook och andra serveranrop med service-nyckeln.
+-- true för betrodda serveranrop: kassans webhook (service-nyckeln, JWT-roll
+-- service_role) och manuella SQL-körningar i Supabase Studio (inloggad som
+-- postgres utan JWT). current_user används inte, eftersom den blir funktionens
+-- ägare inne i security definer-funktioner.
 create or replace function public.is_service_role()
 returns boolean
 language sql
 stable
 as $$
-  select coalesce(auth.role(), '') = 'service_role' or current_user in ('service_role', 'postgres');
+  select coalesce(auth.role() = 'service_role', false)
+      or (auth.role() is null and session_user in ('postgres', 'supabase_admin'));
+$$;
+
+-- Stoppar anropet om det inte kommer från aktiv personal eller servern.
+create or replace function public.require_staff_or_service()
+returns void
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not (public.is_staff() or public.is_service_role()) then
+    raise exception 'Behörighet saknas' using errcode = '42501';
+  end if;
+end;
 $$;
 
 -- Inställningar för verksamheten. Exakt en rad (id = 1). Admin ändrar.
@@ -285,3 +304,335 @@ create index bookings_email_idx on public.bookings (guest_email);
 create trigger bookings_updated_at
   before update on public.bookings
   for each row execute function public.set_updated_at();
+
+
+-- =============================================================================
+-- 4. Lager-RPC:er
+--
+-- Princip: kassan har alltid rätt. En försäljning som har skett i kassan
+-- registreras alltid, även om saldot säger att vinet är slut. Vinraden låses
+-- med "for update" så att samtidiga försäljningar inte krockar, och
+-- external_ref (kassans händelse-ID) gör att samma händelse bara räknas en gång.
+-- =============================================================================
+
+-- Gemensamt svar: nytt saldo för vinet.
+create or replace function public.stock_result(p_wine_id uuid, p_movement_id uuid, p_duplicate boolean)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'movement_id', p_movement_id,
+    'wine_id', w.id,
+    'stock_bottles_sealed', w.stock_bottles_sealed,
+    'stock_open_cl', w.stock_open_cl,
+    'is_sold_out', w.is_sold_out,
+    'duplicate', p_duplicate)
+  from public.wines w where w.id = p_wine_id;
+$$;
+
+-- Låser vinraden och returnerar den. Okänt vin ger fel P0002.
+create or replace function public.lock_wine(p_wine_id uuid)
+returns public.wines
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  w public.wines;
+begin
+  select * into w from public.wines where id = p_wine_id for update;
+  if not found then
+    raise exception 'Okänt vin: %', p_wine_id using errcode = 'P0002';
+  end if;
+  return w;
+end;
+$$;
+
+-- Glasförsäljning (15 cl glas, 7,5 cl provglas eller annan mängd).
+-- Räcker inte öppnad flaska öppnas förseglade flaskor automatiskt.
+create or replace function public.record_glass_sale(
+  p_wine_id      uuid,
+  p_quantity_cl  numeric default 15,
+  p_external_ref text default null,
+  p_unit_price   numeric default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  w        public.wines;
+  v_opened int := 0;
+  v_id     uuid;
+begin
+  perform public.require_staff_or_service();
+  if p_quantity_cl is null or p_quantity_cl <= 0 then
+    raise exception 'Mängden måste vara större än 0 cl' using errcode = '22023';
+  end if;
+
+  w := public.lock_wine(p_wine_id);   -- for update
+
+  if p_external_ref is not null then
+    select id into v_id from public.inventory_movements where external_ref = p_external_ref;
+    if found then
+      return public.stock_result(p_wine_id, v_id, true);
+    end if;
+  end if;
+
+  while w.stock_open_cl < p_quantity_cl and w.stock_bottles_sealed > 0 loop
+    w.stock_bottles_sealed := w.stock_bottles_sealed - 1;
+    w.stock_open_cl        := w.stock_open_cl + w.bottle_size_cl;
+    v_opened               := v_opened + 1;
+  end loop;
+  w.stock_open_cl := w.stock_open_cl - p_quantity_cl;   -- får bli negativt
+
+  update public.wines
+     set stock_bottles_sealed = w.stock_bottles_sealed, stock_open_cl = w.stock_open_cl
+   where id = p_wine_id;
+
+  insert into public.inventory_movements
+    (wine_id, movement_type, quantity_cl, bottles_opened, unit_price_inc_vat, external_ref)
+  values
+    (p_wine_id, 'pos_sale_glass', -p_quantity_cl, v_opened, p_unit_price, p_external_ref)
+  returning id into v_id;
+
+  return public.stock_result(p_wine_id, v_id, false);
+end;
+$$;
+
+-- Flaskförsäljning. Saknas förseglade flaskor dras en flaskas volym från
+-- öppnat (t.ex. en flaska som stod öppen men såldes hel).
+create or replace function public.record_bottle_sale(
+  p_wine_id      uuid,
+  p_quantity     int default 1,
+  p_external_ref text default null,
+  p_unit_price   numeric default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  w    public.wines;
+  v_id uuid;
+begin
+  perform public.require_staff_or_service();
+  if p_quantity is null or p_quantity <= 0 then
+    raise exception 'Antalet flaskor måste vara större än 0' using errcode = '22023';
+  end if;
+
+  w := public.lock_wine(p_wine_id);
+
+  if p_external_ref is not null then
+    select id into v_id from public.inventory_movements where external_ref = p_external_ref;
+    if found then
+      return public.stock_result(p_wine_id, v_id, true);
+    end if;
+  end if;
+
+  for i in 1..p_quantity loop
+    if w.stock_bottles_sealed > 0 then
+      w.stock_bottles_sealed := w.stock_bottles_sealed - 1;
+    else
+      w.stock_open_cl := w.stock_open_cl - w.bottle_size_cl;
+    end if;
+  end loop;
+
+  update public.wines
+     set stock_bottles_sealed = w.stock_bottles_sealed, stock_open_cl = w.stock_open_cl
+   where id = p_wine_id;
+
+  insert into public.inventory_movements
+    (wine_id, movement_type, quantity_cl, unit_price_inc_vat, external_ref)
+  values
+    (p_wine_id, 'pos_sale_bottle', -(p_quantity * w.bottle_size_cl), p_unit_price, p_external_ref)
+  returning id into v_id;
+
+  return public.stock_result(p_wine_id, v_id, false);
+end;
+$$;
+
+-- Retur eller makulering i kassan: lägger tillbaka det som den ursprungliga
+-- försäljningen drog. Saknas originalet loggas händelsen i pos_unmatched_events.
+create or replace function public.record_pos_refund(
+  p_original_external_ref text,
+  p_external_ref          text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o       public.inventory_movements;
+  w       public.wines;
+  v_id    uuid;
+  v_back  numeric;
+begin
+  perform public.require_staff_or_service();
+
+  select * into o from public.inventory_movements
+   where external_ref = p_original_external_ref
+     and movement_type in ('pos_sale_glass', 'pos_sale_bottle');
+  if not found then
+    insert into public.pos_unmatched_events (external_ref, reason, payload)
+    values (p_external_ref, 'refund_original_missing',
+            jsonb_build_object('original_external_ref', p_original_external_ref));
+    return jsonb_build_object('matched', false, 'duplicate', false);
+  end if;
+
+  w := public.lock_wine(o.wine_id);
+
+  select id into v_id from public.inventory_movements
+   where external_ref = p_external_ref or (refers_to = o.id and movement_type = 'pos_refund')
+   limit 1;
+  if found then
+    return public.stock_result(o.wine_id, v_id, true) || jsonb_build_object('matched', true);
+  end if;
+
+  v_back := -o.quantity_cl;
+  if o.movement_type = 'pos_sale_bottle' then
+    -- Hela flaskor tillbaka till förseglat lager.
+    w.stock_bottles_sealed := w.stock_bottles_sealed + round(v_back / w.bottle_size_cl)::int;
+  else
+    w.stock_open_cl := w.stock_open_cl + v_back;
+  end if;
+
+  update public.wines
+     set stock_bottles_sealed = w.stock_bottles_sealed, stock_open_cl = w.stock_open_cl
+   where id = o.wine_id;
+
+  insert into public.inventory_movements
+    (wine_id, movement_type, quantity_cl, external_ref, refers_to, note)
+  values
+    (o.wine_id, 'pos_refund', v_back, p_external_ref, o.id, 'Retur av ' || p_original_external_ref)
+  returning id into v_id;
+
+  return public.stock_result(o.wine_id, v_id, false) || jsonb_build_object('matched', true);
+end;
+$$;
+
+-- Manuella rörelser: inleverans, svinn, personalprovning och justering.
+-- restock: p_bottles och p_cl läggs till (≥ 0).
+-- spoilage / staff_tasting: p_bottles och p_cl dras av (≥ 0).
+-- manual_adjustment: p_bottles och p_cl har tecken och läggs till som de är.
+create or replace function public.record_stock_movement(
+  p_wine_id uuid,
+  p_type    public.movement_type,
+  p_bottles int default 0,
+  p_cl      numeric default 0,
+  p_note    text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  w      public.wines;
+  v_sign int;
+  v_id   uuid;
+begin
+  perform public.require_staff_or_service();
+  p_bottles := coalesce(p_bottles, 0);
+  p_cl      := coalesce(p_cl, 0);
+
+  if p_type = 'restock' then
+    v_sign := 1;
+  elsif p_type in ('spoilage', 'staff_tasting') then
+    v_sign := -1;
+  elsif p_type = 'manual_adjustment' then
+    v_sign := 1;
+  else
+    raise exception 'Typen % registreras via kassan, inte manuellt', p_type using errcode = '22023';
+  end if;
+
+  if p_type <> 'manual_adjustment' and (p_bottles < 0 or p_cl < 0) then
+    raise exception 'Ange positiva mängder för %', p_type using errcode = '22023';
+  end if;
+  if p_bottles = 0 and p_cl = 0 then
+    raise exception 'Ange antal flaskor eller cl' using errcode = '22023';
+  end if;
+
+  w := public.lock_wine(p_wine_id);
+
+  update public.wines
+     set stock_bottles_sealed = w.stock_bottles_sealed + v_sign * p_bottles,
+         stock_open_cl        = w.stock_open_cl + v_sign * p_cl
+   where id = p_wine_id;   -- förseglat lager under 0 stoppas av check-villkoret
+
+  insert into public.inventory_movements (wine_id, movement_type, quantity_cl, note)
+  values (p_wine_id, p_type, v_sign * (p_bottles * w.bottle_size_cl + p_cl), p_note)
+  returning id into v_id;
+
+  return public.stock_result(p_wine_id, v_id, false);
+end;
+$$;
+
+-- Månadsinventering. p_rows: [{"wine_id": "...", "counted_bottles": 4, "counted_open_cl": 30}, ...]
+-- Sparar förväntat mot räknat, värderar avvikelsen med inköpspriset, sätter
+-- saldot till det räknade och loggar en justering per vin med avvikelse.
+-- Allt i en transaktion. Räknas samma vin igen samma dag skrivs raden över.
+-- Returnerar antal inventerade viner.
+create or replace function public.submit_inventory_count(p_count_date date, p_rows jsonb)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r          jsonb;
+  w          public.wines;
+  v_bottles  int;
+  v_cl       numeric;
+  v_diff_cl  numeric;
+  v_cost     numeric;
+  v_n        int := 0;
+begin
+  perform public.require_staff_or_service();
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+    raise exception 'p_rows måste vara en lista' using errcode = '22023';
+  end if;
+
+  for r in select * from jsonb_array_elements(p_rows) loop
+    w         := public.lock_wine((r->>'wine_id')::uuid);
+    v_bottles := (r->>'counted_bottles')::int;
+    v_cl      := coalesce((r->>'counted_open_cl')::numeric, 0);
+    if v_bottles is null or v_bottles < 0 or v_cl < 0 then
+      raise exception 'Ogiltigt räknat värde för %', w.name using errcode = '22023';
+    end if;
+
+    v_diff_cl := (v_bottles - w.stock_bottles_sealed) * w.bottle_size_cl + (v_cl - w.stock_open_cl);
+    select purchase_price_ex_vat into v_cost from public.wine_costs where wine_id = w.id;
+
+    insert into public.inventory_counts
+      (count_date, wine_id, expected_bottles, counted_bottles, expected_open_cl, counted_open_cl, variance_value_ex_vat)
+    values
+      (p_count_date, w.id, w.stock_bottles_sealed, v_bottles, w.stock_open_cl, v_cl,
+       round(v_diff_cl / w.bottle_size_cl * v_cost, 2))
+    on conflict (count_date, wine_id) do update
+      set expected_bottles = excluded.expected_bottles,
+          counted_bottles = excluded.counted_bottles,
+          expected_open_cl = excluded.expected_open_cl,
+          counted_open_cl = excluded.counted_open_cl,
+          variance_value_ex_vat = excluded.variance_value_ex_vat,
+          counted_by = auth.uid(),
+          created_at = now();
+
+    update public.wines set stock_bottles_sealed = v_bottles, stock_open_cl = v_cl where id = w.id;
+
+    if v_diff_cl <> 0 then
+      insert into public.inventory_movements (wine_id, movement_type, quantity_cl, note)
+      values (w.id, 'manual_adjustment', v_diff_cl, 'Inventering ' || p_count_date);
+    end if;
+    v_n := v_n + 1;
+  end loop;
+
+  return v_n;
+end;
+$$;
