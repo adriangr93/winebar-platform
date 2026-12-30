@@ -8,18 +8,22 @@ Plattformen **ersätter inte** kassasystem, kortinlösen, bokföring, lön eller
 
 ## Läget just nu
 
-Klart: databasen, vinlistan och vinregistret. Bokning, lager/inventering och marginalöversikt byggs i den ordningen.
+Klart: databasen, vinlistan, vinregistret och bordsbokningen. Lager/inventering och marginalöversikt byggs i den ordningen.
 
 | Sida | Vem | Vad |
 |---|---|---|
 | `/menu` | gäst (QR-koden) | vinlistan per stil, filter, smakprofil |
 | `/menu/guide` | gäst | tre frågor som ger 2–3 förslag på glas |
+| `/book` | gäst | lediga tider för valt datum och sällskap, väntelista på fulla tider, bekräftelsemejl |
+| `/book/cancel/<token>` | gäst | avbokning från länken i mejlet (bara med knappen) |
+| `/integritet` | gäst | integritetspolicy för bokningen |
+| `/admin/bookings` | personal, ägare | kvällens bokningar: till bords, uteblev, avboka, flytta bord, väntelista, telefonbokning och walk-in, live |
 | `/login` | personal, ägare | inloggning med e-post och lösenord |
 | `/admin/wines` | ägare | vinregistret: sök, skapa, ändra, lägg till flaskor, dölj/visa |
 | `/admin/wines/import` | ägare | importera viner från Excel (.xlsx) eller CSV med förhandsvisning |
 
 - `supabase/migrations/`: tabeller, enums, index, triggers, RLS och alla RPC:er
-- `supabase/tests/`: pgTAP-tester för databasen (93 st)
+- `supabase/tests/`: pgTAP-tester för databasen (104 st)
 - `lib/**/*.test.ts`: enhetstester (Vitest), `e2e/`: webbläsartester (Playwright)
 - `docs/superpowers/specs/`: designen, `docs/drift.md`: driftmanual
 
@@ -62,7 +66,7 @@ Tester:
 ```bash
 npm test                       # enhetstester (Vitest)
 scripts/test-db.sh             # databastester (pgTAP), egen Docker-container
-npx supabase db reset && npm run test:e2e   # webbläsartester mot lokal Supabase
+npx supabase db reset && npm run test:e2e   # webbläsartester mot nyss återställd lokal Supabase
 ```
 
 Om Playwright inte hittar sin webbläsare: `npx playwright install chromium`, eller sätt `PW_CHROMIUM_PATH` till en befintlig Chromium.
