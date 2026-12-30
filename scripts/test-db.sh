@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE="supabase/postgres:15.8.1.085"
+IMAGE="${TEST_DB_IMAGE:-supabase/postgres:17.12.0.013}"
 NAME="winebar-testdb"
 PORT="${TEST_DB_PORT:-54329}"
 export PGPASSWORD=postgres
