@@ -148,6 +148,14 @@ begin
          and (b.guest_email = lower(btrim(p_guest_email)) or b.guest_phone = btrim(p_guest_phone))) >= 2 then
     raise exception 'Du har redan två bokningar den dagen. Ring oss om du vill boka fler.' using errcode = '22023';
   end if;
+  -- Högst fyra kommande bokningar per e-post eller telefon, så att ingen kan fylla borden
+  -- veckor framåt eller använda formuläret för att skicka mängder av mejl till någon.
+  if (select count(*) from public.bookings b
+       where b.booking_date >= v_now::date
+         and b.status in ('confirmed', 'waitlist')
+         and (b.guest_email = lower(btrim(p_guest_email)) or b.guest_phone = btrim(p_guest_phone))) >= 4 then
+    raise exception 'Du har redan fyra kommande bokningar. Ring oss om du vill boka fler.' using errcode = '22023';
+  end if;
 
   v_table := public.pick_table(p_date, p_start_time, v_end, p_party_size, p_preferred_zone, true);
 
@@ -171,3 +179,18 @@ begin
   return public.booking_result(v_id);
 end;
 $$;
+
+-- Gästens bokning går via servern (server action med servernyckeln), där spamskyddet finns.
+-- Den publika anon-nyckeln får inte längre anropa create_booking direkt.
+revoke execute on function public.create_booking(date, time, int, text, text, text, text, public.table_zone)
+  from public, anon, authenticated;
+grant execute on function public.create_booking(date, time, int, text, text, text, text, public.table_zone)
+  to service_role;
+
+-- Sittningen måste sluta samma dag: stängning efter midnatt stöds inte.
+alter table public.venue_settings
+  add constraint venue_settings_closing_after_last_booking check (closing_time > last_booking_time);
+
+-- Personalen får bara ändra status och bord direkt. Allt annat går via RPC:erna.
+revoke update on public.bookings from authenticated;
+grant update (status, table_id) on public.bookings to authenticated;

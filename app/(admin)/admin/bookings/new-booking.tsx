@@ -21,6 +21,7 @@ export function NewBooking({ date, tables, isToday }: { date: string; tables: Ta
 function BookingFields({ state, action, pending, date, tables, isToday }: { state: StaffBookState; action: (fd: FormData) => void; pending: boolean; date: string; tables: Table[]; isToday: boolean }) {
   const [walkIn, setWalkIn] = useState(false);
   const e = state.errors ?? {};
+  const v = state.values ?? {};
   return (
       <form action={action} className="mt-3 grid gap-3 sm:grid-cols-2" noValidate>
         <input type="hidden" name="date" value={date} />
@@ -31,25 +32,25 @@ function BookingFields({ state, action, pending, date, tables, isToday }: { stat
           </label>
         )}
         {!walkIn && (
-          <Field label="Tid" htmlFor="nb-time" error={e.time}><Input id="nb-time" name="time" type="time" step={900} required /></Field>
+          <Field label="Tid" htmlFor="nb-time" error={e.time}><Input id="nb-time" name="time" defaultValue={v.time} type="time" step={900} required /></Field>
         )}
-        <Field label="Antal" htmlFor="nb-party" error={e.party}><Input id="nb-party" name="party" inputMode="numeric" defaultValue="2" required /></Field>
-        <Field label={walkIn ? "Namn (valfritt)" : "Namn"} htmlFor="nb-name" error={e.name}><Input id="nb-name" name="name" /></Field>
-        <Field label="Telefon (valfritt)" htmlFor="nb-phone" error={e.phone}><Input id="nb-phone" name="phone" type="tel" /></Field>
+        <Field label="Antal" htmlFor="nb-party" error={e.party}><Input id="nb-party" name="party" inputMode="numeric" defaultValue={v.party ?? "2"} required /></Field>
+        <Field label={walkIn ? "Namn (valfritt)" : "Namn"} htmlFor="nb-name" error={e.name}><Input id="nb-name" name="name" defaultValue={v.name} /></Field>
+        <Field label="Telefon (valfritt)" htmlFor="nb-phone" error={e.phone}><Input id="nb-phone" name="phone" defaultValue={v.phone} type="tel" /></Field>
         {!walkIn && (
-          <Field label="E-post (valfritt)" htmlFor="nb-email" error={e.email} hint="Inget mejl skickas automatiskt"><Input id="nb-email" name="email" type="email" /></Field>
+          <Field label="E-post (valfritt)" htmlFor="nb-email" error={e.email} hint="Inget mejl skickas automatiskt"><Input id="nb-email" name="email" defaultValue={v.email} type="email" /></Field>
         )}
         <Field label="Bord" htmlFor="nb-table" error={e.table_id} hint="Tomt = systemet väljer, även drop-in-bord">
-          <Select id="nb-table" name="table_id" defaultValue="">
+          <Select id="nb-table" name="table_id" defaultValue={v.table_id ?? ""}>
             <option value="">Välj åt mig</option>
             {tables.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.capacity} pl)</option>)}
           </Select>
         </Field>
         <div className="sm:col-span-2">
-          <Field label="Anteckning" htmlFor="nb-notes" error={e.notes}><Textarea id="nb-notes" name="notes" /></Field>
+          <Field label="Anteckning" htmlFor="nb-notes" error={e.notes}><Textarea id="nb-notes" name="notes" defaultValue={v.notes} /></Field>
         </div>
         {state.message && <p className="text-sm text-danger sm:col-span-2" role="alert">{state.message}</p>}
-        {state.ok && <p className="text-sm text-ok sm:col-span-2" role="status">Sparat.</p>}
+        {state.ok && <p className={`text-sm sm:col-span-2 ${state.notice ? "text-accent" : "text-ok"}`} role="status">{state.notice ?? "Sparat."}</p>}
         <Button type="submit" disabled={pending} className="sm:col-span-2 sm:justify-self-start">{pending ? "Sparar…" : walkIn ? "Sätt till bords" : "Spara bokning"}</Button>
       </form>
   );

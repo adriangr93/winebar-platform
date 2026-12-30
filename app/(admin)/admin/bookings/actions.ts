@@ -21,7 +21,13 @@ export async function setStatus(id: string, status: Status): Promise<ActionResul
   await requireStaff();
   if (!uuid.test(id) || !["seated", "no_show", "cancelled", "confirmed"].includes(status)) return { ok: false, message: "Ogiltig ändring." };
   const supabase = await createClient();
-  const { error, count } = await supabase.from("bookings").update({ status }, { count: "exact" }).eq("id", id);
+  // Ångra på en avbokning utan bord lägger tillbaka den på väntelistan.
+  let next: Status | "waitlist" = status;
+  if (status === "confirmed") {
+    const { data: b } = await supabase.from("bookings").select("table_id").eq("id", id).maybeSingle();
+    if (b && !b.table_id) next = "waitlist";
+  }
+  const { error, count } = await supabase.from("bookings").update({ status: next }, { count: "exact" }).eq("id", id);
   if (error) return fail(error);
   if (!count) return { ok: false, message: "Bokningen hittades inte." };
   revalidatePath("/admin/bookings");
@@ -44,15 +50,16 @@ export async function moveTable(id: string, tableId: string): Promise<ActionResu
   return { ok: true };
 }
 
-export type StaffBookState = { ok?: boolean; savedAt?: number; errors?: Partial<Record<keyof StaffBookingInput, string>>; message?: string };
+export type StaffBookState = { ok?: boolean; savedAt?: number; notice?: string; values?: Record<string, string>; errors?: Partial<Record<keyof StaffBookingInput, string>>; message?: string };
 
 export async function staffBook(_prev: StaffBookState, fd: FormData): Promise<StaffBookState> {
   await requireStaff();
+  const values = Object.fromEntries(["time", "party", "name", "phone", "email", "notes", "table_id"].map((k) => [k, String(fd.get(k) ?? "")]));
   const parsed = parseStaffBookingForm(fd, nowTimeIn());
-  if (!parsed.success) return { errors: parsed.errors };
+  if (!parsed.success) return { values, errors: parsed.errors };
   const b = parsed.data;
   const supabase = await createClient();
-  const { error } = await supabase.rpc("staff_create_booking", {
+  const { data, error } = await supabase.rpc("staff_create_booking", {
     p_date: b.date,
     p_start_time: b.time,
     p_party_size: b.party,
@@ -65,8 +72,13 @@ export async function staffBook(_prev: StaffBookState, fd: FormData): Promise<St
   });
   if (error) {
     const r = fail(error);
-    return { message: r.ok ? undefined : r.message };
+    return { values, message: r.ok ? undefined : r.message };
   }
   revalidatePath("/admin/bookings");
-  return { ok: true, savedAt: Date.now() };
+  const status = (data as { status?: string } | null)?.status;
+  return {
+    ok: true,
+    savedAt: Date.now(),
+    notice: status === "waitlist" ? "Inget bord var ledigt, så bokningen ligger på väntelistan. Ge den ett bord nedan." : undefined,
+  };
 }

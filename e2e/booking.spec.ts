@@ -87,3 +87,17 @@ test("personal sätter en walk-in till bords i kväll", async ({ page }) => {
   await page.getByRole("button", { name: "Sätt till bords" }).click();
   await expect(page.getByRole("listitem").filter({ hasText: "Walk-in" }).filter({ hasText: "Bar" }).first()).toContainText("Till bords");
 });
+
+test("ett fel i formuläret tömmer inte det gästen skrivit", async ({ page }) => {
+  await page.goto(`/book?date=${DATE}&party=2&time=18:30`);
+  await page.getByLabel("Namn").fill("Behåll Mig");
+  await page.getByLabel("E-post").fill("inte-en-adress");
+  await page.getByLabel("Telefon").fill("070-111");
+  await page.getByLabel("Önskemål (valfritt)").fill("Fönsterbord");
+  await page.waitForTimeout(3_200);
+  await page.getByRole("button", { name: "Boka bordet" }).click();
+  await expect(page.getByText("Fyll i en giltig e-postadress")).toBeVisible();
+  await expect(page.getByLabel("Namn")).toHaveValue("Behåll Mig");
+  await expect(page.getByLabel("Telefon")).toHaveValue("070-111");
+  await expect(page.getByLabel("Önskemål (valfritt)")).toHaveValue("Fönsterbord");
+});

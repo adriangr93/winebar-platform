@@ -1,11 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { addDays, formatDateSv, isIsoDate, todayIn } from "@/lib/booking";
+import { addDays, formatDateSv, isIsoDate, todayIn, venuePhone } from "@/lib/booking";
 import { createPublicClient } from "@/lib/supabase/public";
 import { BookingForm } from "./booking-form";
 
 export const metadata: Metadata = { title: "Boka bord" };
 export const dynamic = "force-dynamic";
+
+// Serverns klocka när formuläret visas, för spamskyddet (dynamisk sida, renderas per besök).
+const serverNow = () => Date.now();
 
 type Search = { date?: string; party?: string; zone?: string; time?: string };
 
@@ -49,7 +52,7 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
           </select>
         </label>
         <label className="flex flex-col gap-1.5 text-sm font-medium text-muted">
-          Plats
+          Önskemål om plats
           <select name="zone" defaultValue={zone} className="min-h-11 rounded-xl border border-line bg-bg px-3 text-[15px] text-fg">
             <option value="">Valfri</option>
             <option value="indoor">Inne</option>
@@ -100,11 +103,15 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
             party={party}
             zone={zone}
             waitlist={!chosen.available}
+            startedAt={serverNow()}
+            phone={venuePhone()}
             summary={`${formatDateSv(date)} kl. ${chosen.start_time.slice(0, 5)}, ${party} ${party === 1 ? "person" : "personer"}`}
           />
         </section>
       )}
-      <p className="text-sm text-faint">Större sällskap än {maxParty}? Ring oss så ordnar vi det.</p>
+      <p className="text-sm text-faint">
+        Större sällskap än {maxParty}? Ring oss så ordnar vi det{venuePhone() ? <>: <a href={`tel:${venuePhone()}`}>{venuePhone()}</a></> : "."}
+      </p>
     </main>
   );
 }

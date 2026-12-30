@@ -111,3 +111,9 @@ export function parseStaffBookingForm(fd: FormData, nowTime: string):
   for (const i of r.error.issues) errors[i.path[0] as keyof StaffBookingInput] ??= i.message;
   return { success: false, errors };
 }
+
+// Barens telefonnummer för "ring oss", från miljövariabeln NEXT_PUBLIC_VENUE_PHONE.
+export function venuePhone(): string | null {
+  const p = process.env.NEXT_PUBLIC_VENUE_PHONE?.trim();
+  return p ? p : null;
+}

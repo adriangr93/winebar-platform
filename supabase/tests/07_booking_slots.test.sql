@@ -1,7 +1,7 @@
 -- Bokning: lediga tider (available_slots) och Realtime
 begin;
 set search_path = public, extensions;
-select plan(11);
+select plan(16);
 
 create temp table d as
   select (current_date + (((2 - extract(isodow from current_date)::int + 7) % 7) + 7))::date as tue;
@@ -37,6 +37,32 @@ reset role;
 
 select ok(exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'bookings'),
           'bokningar skickas via Realtime');
+
+-- Granskningsfynd
+select is((select count(*)::int from available_slots(current_date, 2, null)
+           where current_date + start_time <= now() at time zone 'Europe/Stockholm'), 0,
+          'passerade tider i dag visas aldrig');
+select throws_ok($$update venue_settings set closing_time = '01:00'$$, '23514', null,
+                 'stängning efter midnatt nekas (sista bokning måste vara före stängning)');
+
+set local role anon;
+select throws_ok($$select create_booking((select tue from d), '20:00', 2, 'Spam', 'spam@example.se', '0709')$$,
+                 '42501', null, 'anon kan inte boka direkt med den publika nyckeln');
+reset role;
+
+-- Högst fyra kommande bokningar per e-post (skydd mot att någon fyller borden eller mejlbombar).
+select create_booking((select tue from d) + 1, '17:00', 2, 'Many', 'many@example.se', '0711');
+select create_booking((select tue from d) + 2, '17:00', 2, 'Many', 'many@example.se', '0712');
+select create_booking((select tue from d) + 3, '17:00', 2, 'Many', 'many@example.se', '0713');
+select create_booking((select tue from d) + 7, '17:00', 2, 'Many', 'many@example.se', '0714');
+select throws_ok($$select create_booking((select tue from d) + 8, '17:00', 2, 'Many', 'many@example.se', '0715')$$,
+                 '22023', null, 'femte kommande bokningen med samma e-post nekas');
+
+-- Kolumnrättigheter: personal får bara ändra status och bord.
+select ok(has_column_privilege('authenticated', 'public.bookings', 'status', 'UPDATE')
+          and not has_column_privilege('authenticated', 'public.bookings', 'cancel_token', 'UPDATE')
+          and not has_column_privilege('authenticated', 'public.bookings', 'guest_email', 'UPDATE'),
+          'personal kan bara uppdatera status och bord');
 
 select * from finish();
 rollback;

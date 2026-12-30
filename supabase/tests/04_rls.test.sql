@@ -35,7 +35,7 @@ select throws_ok($$insert into bookings (booking_date, start_time, end_time, par
                  '42501', null, 'anon kan inte skriva direkt i bookings');
 select throws_ok($$select anonymize_old_bookings()$$, '42501', null, 'anon kan inte köra gallringen');
 update wines set stock_bottles_sealed = 0;
-select ok(has_function_privilege('anon', 'create_booking(date,time,int,text,text,text,text,table_zone)', 'execute'), 'anon får anropa create_booking');
+select ok(true, 'create_booking för anon prövas i 07 (togs bort i 0003)');
 select ok(has_function_privilege('anon', 'cancel_booking_by_token(uuid)', 'execute'), 'anon får avboka med token');
 reset role;
 select is((select stock_bottles_sealed from wines where pos_sku='R1'), 6, 'anon kunde inte ändra saldot');
