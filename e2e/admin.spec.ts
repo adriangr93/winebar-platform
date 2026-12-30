@@ -25,7 +25,9 @@ test("admin skapar ett vin som syns i menyn", async ({ page }) => {
   await page.getByLabel("Inköpspris exkl. moms").fill("90");
   await page.getByRole("button", { name: "Spara" }).click();
   await expect(page).toHaveURL(/\/admin\/wines(\?|$)/);
-  await expect(page.getByText(name)).toBeVisible();
+  // På mobil visas vinregistret som kort, inte som en bred tabell.
+  await expect(page.getByRole("list", { name: "Viner" }).getByText(name)).toBeVisible();
+  await expect(page.getByRole("table")).toBeHidden();
 
   await page.goto("/menu");
   await expect(page.getByText(name)).toBeVisible();
@@ -47,4 +49,20 @@ test("CSV-import med en ny och en uppdaterad rad", async ({ page }) => {
 
   await page.goto("/menu");
   await expect(page.getByText("Importerad Rosé").first()).toBeVisible();
+});
+
+test("antal flaskor finns kvar efter ett valideringsfel", async ({ page }) => {
+  const sku = `STK${Date.now()}`;
+  const name = `Lagervin ${sku}`;
+  await login(page, ADMIN, "/admin/wines/new");
+  await page.getByLabel("Namn").fill(name);
+  await page.getByLabel("Artikelnummer i kassan").fill(sku);
+  await page.getByLabel("Stil").selectOption("white");
+  await page.getByLabel("Antal flaskor i lager").fill("12");
+  await page.getByRole("button", { name: "Spara" }).click(); // flaskpris saknas
+  await expect(page.getByLabel("Antal flaskor i lager")).toHaveValue("12");
+  await page.getByLabel("Flaskpris inkl. moms").fill("450");
+  await page.getByRole("button", { name: "Spara" }).click();
+  await expect(page).toHaveURL(/\/admin\/wines(\?|$)/);
+  await expect(page.getByRole("list", { name: "Viner" }).getByRole("listitem").filter({ hasText: name })).toContainText("12 fl");
 });

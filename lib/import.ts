@@ -52,7 +52,7 @@ const SYNONYMS: Record<ImportField, string[]> = {
   tasting_notes: ["smaknotis", "smaknotiser", "smak", "beskrivning", "tastingnotes", "notes"],
   food_pairings: ["passartill", "mat", "foodpairings", "food"],
   bottle_size_cl: ["flaskstorlek", "volym", "storlek", "cl", "bottlesize"],
-  bottle_price_inc_vat: ["prisflaska", "flaskpris", "pris", "bottleprice", "prisinklmoms", "försäljningspris"],
+  bottle_price_inc_vat: ["prisflaska", "flaskpris", "bottleprice", "prisinklmoms", "försäljningspris"],
   glass_price_inc_vat: ["glaspris", "prisglas", "glassprice"],
   purchase_price_ex_vat: ["inköpspris", "inköp", "purchaseprice", "cost", "nettopris", "inpris"],
   is_active: ["aktiv", "active", "aktivt"],
@@ -60,7 +60,7 @@ const SYNONYMS: Record<ImportField, string[]> = {
   body: ["fyllighet", "body", "kropp"],
   sweetness: ["sötma", "sweetness"],
   acidity: ["syra", "acidity", "syrlighet"],
-  add_bottles: ["antalflaskor", "antal", "flaskor", "inleverans", "lager", "bottles", "qty"],
+  add_bottles: ["antalflaskor", "inleverans", "antalinleverans", "levereradeflaskor"],
 };
 
 const LOOKUP = new Map<string, ImportField>();
@@ -112,16 +112,51 @@ export function parseStyle(s: unknown): WineStyle | null | "invalid" {
   return STYLE_WORDS[v] ?? "invalid";
 }
 
-export function splitHeader(table: unknown[][]): { header: string[]; body: { row: number; cells: string[] }[] } {
-  const cellsOf = (r: unknown[]) => r.map((c) => (c == null ? "" : String(c).trim()));
+const cellText = (c: unknown) =>
+  c == null ? "" : c instanceof Date ? c.toISOString().slice(0, 10) : String(c).trim();
+
+// Rubrikraden är den första av de tio första raderna där minst två celler känns
+// igen (så att en titelrad som "Prislista 2027" hoppas över), annars första icke-tomma raden.
+export function splitHeader(table: unknown[][]): {
+  header: string[]; headerRow: number; body: { row: number; cells: string[] }[];
+} {
   const isEmpty = (r: string[]) => r.every((c) => c === "");
-  const rows = table.map(cellsOf);
-  const h = rows.findIndex((r) => !isEmpty(r));
-  if (h < 0) return { header: [], body: [] };
+  const rows = table.map((r) => r.map(cellText));
+  const first = rows.findIndex((r) => !isEmpty(r));
+  if (first < 0) return { header: [], headerRow: 0, body: [] };
+  const recognised = rows.slice(0, 10).findIndex((r) => r.filter((c) => matchHeader(c)).length >= 2);
+  const h = recognised >= 0 ? recognised : first;
   return {
     header: rows[h],
+    headerRow: h + 1,
     body: rows.slice(h + 1).map((cells, i) => ({ row: h + i + 2, cells })).filter((r) => !isEmpty(r.cells)),
   };
+}
+
+// Excel på Windows sparar CSV i Windows-1252. Prova UTF-8 först.
+export function decodeText(buf: ArrayBuffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf).replace(/^\uFEFF/, "");
+  } catch {
+    return new TextDecoder("windows-1252").decode(buf);
+  }
+}
+
+// import_wines numrerar raderna den fick (1, 2, ...). Översätt till kalkylarkets radnummer
+// och databasens engelska regelnamn till svenska.
+const CONSTRAINT_TEXT: Record<string, string> = {
+  wines_glass_price_required: "På glas kräver glaspris",
+  wines_bottle_size_cl_check: "Flaskstorleken måste vara större än 0",
+};
+export function mapRpcError(message: string, sheetRows: number[]): string {
+  let msg = message;
+  for (const [name, text] of Object.entries(CONSTRAINT_TEXT)) {
+    if (msg.includes(name)) msg = msg.replace(/new row for relation.*$|.*violates check constraint.*$/, text);
+  }
+  return msg.replace(/^Rad (\d+):/, (m, n) => {
+    const r = sheetRows[Number(n) - 1];
+    return r ? `Rad ${r}:` : m;
+  });
 }
 
 const TEXT_FIELDS = ["name", "producer", "country", "region", "tasting_notes", "food_pairings"] as const;
@@ -186,6 +221,8 @@ export type PreviewRow = ParsedRow & { status: "new" | "update" | "error"; chang
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || (a != null && b != null && Number(a) === Number(b) && !Number.isNaN(Number(a)));
 
+const PRICE_LABELS = new Set<ImportField>(["bottle_price_inc_vat", "glass_price_inc_vat", "purchase_price_ex_vat"]);
+
 export function diffRows(parsed: ParsedRow[], existing: Map<string, ExistingWine>): PreviewRow[] {
   return parsed.map((p) => {
     const errors = [...p.errors];
@@ -194,11 +231,20 @@ export function diffRows(parsed: ParsedRow[], existing: Map<string, ExistingWine
     if (!old && errors.length === 0 && (!p.data.name || !p.data.style || p.data.bottle_price_inc_vat == null)) {
       errors.push("Nytt vin kräver namn, stil och flaskpris");
     }
+    // Samma regler som databasen, så att förhandsvisningen inte lovar något som sedan nekas.
+    const glassPrice = p.data.glass_price_inc_vat ?? (old?.glass_price_inc_vat as number | null | undefined) ?? null;
+    const byGlass = p.data.is_by_the_glass ?? (old ? Boolean(old.is_by_the_glass) : glassPrice != null);
+    if (byGlass && glassPrice == null) errors.push("På glas kräver glaspris");
+    if (p.data.bottle_size_cl != null && p.data.bottle_size_cl <= 0) errors.push("Flaskstorlek (cl) måste vara större än 0");
+
     if (errors.length) return { ...p, errors, status: "error", changes: [], addBottles };
     if (!old) return { ...p, errors, status: "new", changes: [], addBottles };
     const changes = (Object.keys(p.data) as ImportField[])
       .filter((f) => f !== "pos_sku" && f !== "add_bottles" && !same(p.data[f], old[f as keyof ExistingWine]))
-      .map((f) => IMPORT_FIELDS[f]);
+      .map((f) => {
+        const before = old[f as keyof ExistingWine];
+        return PRICE_LABELS.has(f) ? `${IMPORT_FIELDS[f]} ${before == null ? "–" : Number(before)} → ${p.data[f]} kr` : IMPORT_FIELDS[f];
+      });
     return { ...p, errors, status: "update", changes, addBottles };
   });
 }

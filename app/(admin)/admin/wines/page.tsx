@@ -52,7 +52,30 @@ export default async function WinesPage({ searchParams }: PageProps<"/admin/wine
       {error && <p className="text-danger">Kunde inte hämta vinerna: {error.message}</p>}
       <p className="text-sm text-faint">{shown.length} viner</p>
 
-      <div className="overflow-x-auto rounded-2xl border border-line">
+      <ul aria-label="Viner" className="flex flex-col gap-2 md:hidden">
+        {shown.map((w) => {
+          const m = marginById.get(w.id);
+          return (
+            <li key={w.id}>
+              <Link href={`/admin/wines/${w.id}`} className="flex flex-col gap-1 rounded-2xl border border-line bg-card p-4 no-underline">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="font-medium text-fg">{w.name}</span>
+                  <span className="shrink-0 text-sm text-faint">{!w.is_active ? "Inaktivt" : w.is_sold_out ? "Slut" : "Aktivt"}</span>
+                </span>
+                <span className="text-xs text-faint">{[STYLE_TITLES[w.style], w.producer, w.pos_sku].filter(Boolean).join(" · ")}</span>
+                <span className="flex flex-wrap gap-x-4 text-sm text-muted">
+                  <span>Flaska {formatPrice(w.bottle_price_inc_vat)}</span>
+                  {w.is_by_the_glass && w.glass_price_inc_vat != null && <span>Glas {formatPrice(w.glass_price_inc_vat)}</span>}
+                  <span>TG {m == null ? "–" : `${Math.round(m * 100)} %`}</span>
+                  <span>{w.stock_bottles_sealed} fl{Number(w.stock_open_cl) !== 0 ? ` + ${w.stock_open_cl} cl` : ""}</span>
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="hidden overflow-x-auto rounded-2xl border border-line md:block">
         <table className="w-full min-w-[720px] text-left text-sm">
           <thead className="bg-card text-faint">
             <tr>

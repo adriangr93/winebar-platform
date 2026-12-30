@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoMapping, diffRows, matchHeader, parseBool, parsePrice, parseRows, parseStyle, splitHeader } from "./import";
+import { autoMapping, decodeText, diffRows, mapRpcError, matchHeader, parseBool, parsePrice, parseRows, parseStyle, splitHeader } from "./import";
 
 describe("matchHeader", () => {
   it("känner igen svenska och engelska rubriker", () => {
@@ -83,8 +83,64 @@ describe("diffRows", () => {
     const existing = new Map([["OLD", { name: "Samma namn", bottle_price_inc_vat: 400, is_active: true }]]);
     const preview = diffRows(parsed, existing);
     expect(preview.map((p) => p.status)).toEqual(["new", "update", "error", "error"]);
-    expect(preview[1].changes).toEqual(["Flaskpris"]);
+    expect(preview[1].changes).toEqual(["Flaskpris 400 → 450 kr"]);
     expect(preview[1].addBottles).toBe(3);
     expect(preview[2].errors).toContain("Nytt vin kräver namn, stil och flaskpris");
+  });
+});
+
+describe("granskningsfynd", () => {
+  it("tvetydiga rubriker som Pris och Lager matchas inte automatiskt", () => {
+    expect(matchHeader("Pris")).toBeNull();
+    expect(matchHeader("Lager")).toBeNull();
+    expect(matchHeader("Antal")).toBeNull();
+  });
+
+  it("hoppar över en titelrad ovanför rubrikerna", () => {
+    const { header, headerRow, body } = splitHeader([
+      ["Prislista Vinkompaniet 2027", "", ""],
+      ["", "", ""],
+      ["Artikelnummer", "Namn", "Pris flaska"],
+      ["A1", "Vin", "500"],
+    ]);
+    expect(header).toEqual(["Artikelnummer", "Namn", "Pris flaska"]);
+    expect(headerRow).toBe(3);
+    expect(body).toEqual([{ row: 4, cells: ["A1", "Vin", "500"] }]);
+  });
+
+  it("formaterar datumceller från Excel", () => {
+    const { body } = splitHeader([["SKU", "Namn"], [new Date(Date.UTC(2021, 0, 1)), "X"]]);
+    expect(body[0].cells[0]).toBe("2021-01-01");
+  });
+
+  it("På glas kräver glaspris och flaskstorlek måste vara över 0", () => {
+    const existing = new Map([["OLD", { name: "Gammalt", is_by_the_glass: false, glass_price_inc_vat: null }]]);
+    const out = diffRows([
+      { row: 2, data: { pos_sku: "N1", name: "Nytt", style: "red" as const, bottle_price_inc_vat: 500, is_by_the_glass: true }, errors: [] },
+      { row: 3, data: { pos_sku: "OLD", is_by_the_glass: true }, errors: [] },
+      { row: 4, data: { pos_sku: "N2", name: "Nytt", style: "red" as const, bottle_price_inc_vat: 500, bottle_size_cl: 0 }, errors: [] },
+      { row: 5, data: { pos_sku: "N3", name: "Nytt", style: "red" as const, bottle_price_inc_vat: 500, glass_price_inc_vat: 120 }, errors: [] },
+    ], existing);
+    expect(out.map((r) => r.status)).toEqual(["error", "error", "error", "new"]);
+    expect(out[0].errors).toContain("På glas kräver glaspris");
+    expect(out[1].errors).toContain("På glas kräver glaspris");
+    expect(out[2].errors[0]).toMatch(/Flaskstorlek/);
+  });
+
+  it("visar gammalt och nytt värde för priser", () => {
+    const out = diffRows([{ row: 2, data: { pos_sku: "OLD", bottle_price_inc_vat: 550 }, errors: [] }],
+      new Map([["OLD", { bottle_price_inc_vat: 520 }]]));
+    expect(out[0].changes).toEqual(["Flaskpris 520 → 550 kr"]);
+  });
+
+  it("översätter databasens radnummer till kalkylarkets rad", () => {
+    expect(mapRpcError("Rad 2: något gick fel", [5, 9, 12])).toBe("Rad 9: något gick fel");
+    expect(mapRpcError("Behörighet saknas", [5])).toBe("Behörighet saknas");
+  });
+
+  it("läser Windows-1252 när filen inte är UTF-8", () => {
+    const latin1 = new Uint8Array([0x52, 0xf6, 0x74, 0x74]); // "Rött" i Windows-1252
+    expect(decodeText(latin1.buffer)).toBe("Rött");
+    expect(decodeText(new TextEncoder().encode("Rosé").buffer)).toBe("Rosé");
   });
 });

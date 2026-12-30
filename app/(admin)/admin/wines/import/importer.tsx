@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import Papa from "papaparse";
+import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
-import { autoMapping, diffRows, IMPORT_FIELDS, parseRows, splitHeader, type ExistingWine, type ImportField } from "@/lib/import";
+import { autoMapping, decodeText, diffRows, IMPORT_FIELDS, parseRows, splitHeader, type ExistingWine, type ImportField } from "@/lib/import";
 import { importWines, type ImportResult } from "./actions";
 
 type Table = unknown[][];
@@ -18,6 +19,7 @@ export function Importer({ existing }: { existing: Record<string, ExistingWine> 
   const [paste, setPaste] = useState("");
   const [result, setResult] = useState<ImportResult | null>(null);
   const [pending, start] = useTransition();
+  const router = useRouter();
 
   function load(t: Table) {
     const { header } = splitHeader(t);
@@ -35,7 +37,7 @@ export function Importer({ existing }: { existing: Record<string, ExistingWine> 
         const { readSheet } = await import("read-excel-file/browser");
         load((await readSheet(file)) as Table);
       } else {
-        const text = await file.text();
+        const text = decodeText(await file.arrayBuffer());
         load(Papa.parse<string[]>(text, { skipEmptyLines: false }).data);
       }
     } catch {
@@ -54,7 +56,11 @@ export function Importer({ existing }: { existing: Record<string, ExistingWine> 
   const hasSku = mapping.includes("pos_sku");
 
   function save() {
-    start(async () => setResult(await importWines(valid.map((p) => p.data))));
+    start(async () => {
+      const res = await importWines(valid.map((p) => p.data), valid.map((p) => p.row));
+      setResult(res);
+      if (res.ok) router.refresh();
+    });
   }
 
   return (
@@ -67,7 +73,7 @@ export function Importer({ existing }: { existing: Record<string, ExistingWine> 
         <div className="flex flex-col gap-2">
           <label htmlFor="paste" className="text-sm font-medium text-muted">…eller klistra in från kalkylarket</label>
           <textarea id="paste" value={paste} onChange={(e) => setPaste(e.target.value)} rows={3} placeholder="Markera rubriker och rader i Excel, kopiera och klistra in här" className="rounded-xl border border-line bg-bg p-3 text-sm" />
-          <Button variant="outline" className="self-start" disabled={!paste.trim()} onClick={() => load(Papa.parse<string[]>(paste.trim()).data)}>Läs in</Button>
+          <Button variant="outline" className="self-start" disabled={!paste.trim()} onClick={() => load(Papa.parse<string[]>(paste.replace(/^[\r\n]+|[\r\n]+$/g, "")).data)}>Läs in</Button>
         </div>
         {readError && <p className="text-sm text-danger sm:col-span-2" role="alert">{readError}</p>}
       </section>
@@ -75,7 +81,7 @@ export function Importer({ existing }: { existing: Record<string, ExistingWine> 
       {split && (
         <section className="flex flex-col gap-3">
           <h2 className="font-display text-2xl font-medium">Kolumner</h2>
-          <p className="text-sm text-muted">Kontrollera vilken kolumn som är vad. Kolumner som är satta till Ignorera läses inte in.</p>
+          <p className="text-sm text-muted">Rubrikerna lästes från rad {split.headerRow}. Kontrollera vilken kolumn som är vad. Kolumner som är satta till Ignorera läses inte in.</p>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {split.header.map((h, i) => (
               <label key={i} className="flex flex-col gap-1 text-sm">

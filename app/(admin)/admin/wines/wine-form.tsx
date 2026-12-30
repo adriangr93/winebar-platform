@@ -54,6 +54,8 @@ function TastePicker({ name, label, value, onChange, error }: { name: string; la
 export function WineForm({ initial, vatRate, isNew }: { initial: WineFormValues; vatRate: number; isNew: boolean }) {
   const [state, action, pending] = useActionState<SaveState, FormData>(saveWine, {});
   const [v, setV] = useState(initial);
+  // Styrt fält: React nollställer okontrollerade fält efter varje formuläråtgärd.
+  const [bottles, setBottles] = useState("");
   const set = (k: keyof WineFormValues) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value });
   const e = state.errors ?? {};
   const cost = parseNumber(v.purchase_price_ex_vat);
@@ -107,7 +109,7 @@ export function WineForm({ initial, vatRate, isNew }: { initial: WineFormValues;
         </Field>
         {isNew && (
           <Field label="Antal flaskor i lager" htmlFor="initial_bottles" error={e.initial_bottles}>
-            <Input id="initial_bottles" name="initial_bottles" inputMode="numeric" defaultValue="" />
+            <Input id="initial_bottles" name="initial_bottles" inputMode="numeric" value={bottles} onChange={(x) => setBottles(x.target.value)} />
           </Field>
         )}
       </section>
