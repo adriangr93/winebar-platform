@@ -1,0 +1,42 @@
+# Nattlig backup av databasen, oberoende av Supabase-planen.
+# Kräver två repository secrets:
+#   SUPABASE_DB_URL       – anslutningssträng (Session pooler, port 5432) från Supabase > Connect
+#   BACKUP_AGE_RECIPIENT  – publik age-nyckel (age1...). Den privata nyckeln förvaras offline av ägaren.
+# Återställning: se docs/drift.md.
+name: Databasbackup
+
+on:
+  schedule:
+    - cron: "0 3 * * *"   # 03:00 UTC varje natt
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    container: postgres:17
+    steps:
+      - name: Installera age
+        run: apt-get update -qq && apt-get install -y -qq age
+
+      - name: Dumpa och kryptera
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_DB_URL" && test -n "$BACKUP_AGE_RECIPIENT"
+          stamp=$(date -u +%Y-%m-%d)
+          pg_dump "$SUPABASE_DB_URL" --format=custom --no-owner --no-privileges \
+            --schema=public --schema=auth --file=db.dump
+          age -r "$BACKUP_AGE_RECIPIENT" -o "winebar-$stamp.dump.age" db.dump
+          rm db.dump
+          ls -l winebar-*.dump.age
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ github.run_id }}
+          path: winebar-*.dump.age
+          retention-days: 30
