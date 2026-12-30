@@ -65,7 +65,7 @@ Det första gästerna och personalen möter. Gästen skannar en QR-kod vid borde
   2. "Lätt eller fylligt?": Lätt och friskt (2), Mittemellan (3), Fylligt (4).
   3. "Torrt eller med lite sötma?": Torrt (1), Lite sötma går bra (3).
   
-  Urval: aktiva viner med `is_by_the_glass`, inte slutsålda, med smakprofil. Rosé räknas till "Vitt eller orange". Sortering efter avstånd `|fyllighet − svar| + |sötma − svar|`, sedan namn. Tre förslag. Om färre än tre matchar stilen fylls listan på från alla viner på glas. *Mitt val.* Svaren hålls i komponentens state, inget sparas.
+  Urval: aktiva viner med `is_by_the_glass`, inte slutsålda, med smakprofil. Rosé räknas till "Vitt eller orange". "Överraska mig" tar alla stilar utom alkoholfritt. Sortering efter avstånd `|fyllighet − svar| + |sötma − svar|`, sedan namn. Högst tre förslag. Om färre än tre matchar stilen fylls listan på från övriga viner på glas med samma grundfilter. **Undantag: "Alkoholfritt" visar bara alkoholfria viner, även om det blir färre än tre**, med texten "Fråga personalen, vi har fler alkoholfria alternativ." Finns inget alls visas bara den texten. *Mitt val.* Svaren hålls i komponentens state, inget sparas.
 - Footer med länk till integritetspolicy kommer i bokningsdelen.
 
 ## 8. Inloggning och skydd
@@ -80,11 +80,11 @@ Det första gästerna och personalen möter. Gästen skannar en QR-kod vid borde
 
 Mobil och iPad först, samma mörka tema. Tabell på bred skärm, kort på smal.
 
-- **Lista:** sök på namn, producent, druva och artikelnummer. Filter: stil, aktiva eller inaktiva. Kolumner: namn, stil, glaspris, flaskpris, TG flaska (från `v_wine_margins`), saldo, aktiv.
-- **Skapa och redigera** (`/admin/wines/new`, `/admin/wines/[id]`): alla fält i `wines` utom saldon och genererade kolumner, plus `wine_costs.purchase_price_ex_vat` och smakprofilen. Smakprofilen väljs med fem knappar per egenskap. TG visas live medan man skriver priser (beräknat i klienten med `venue_settings.vat_rate`, som i `v_wine_margins`).
+- **Lista:** sök på namn, producent, druva och artikelnummer. Filter: stil, aktiva eller inaktiva. Kolumner: namn, stil, glaspris, flaskpris, TG flaska, saldo, aktiv. Listan hämtar `wines` med left join mot `v_wine_margins`, så viner utan inköpspris syns med TG "–".
+- **Skapa och redigera** (`/admin/wines/new`, `/admin/wines/[id]`): alla fält i `wines` utom saldon och genererade kolumner, plus `wine_costs.purchase_price_ex_vat` (valfritt; utan pris finns ingen `wine_costs`-rad och TG visas som "–") och smakprofilen. Smakprofilen väljs med fem knappar per egenskap. TG visas live medan man skriver priser (beräknat i klienten med `venue_settings.vat_rate`, som i `v_wine_margins`).
 - **Validering (zod, delad mellan klient och server):** `pos_sku` krävs och är unik (databasfelet 23505 visas som "Artikelnumret finns redan"), namn krävs, flaskpris ≥ 0, glaspris krävs när "säljs på glas" är ikryssat, årgång 1900–2100 eller tom, smakprofil 1–5 eller tom, druvor som kommaseparerad text till `text[]`.
 - **Inaktivera** i stället för radera, eftersom lagerrörelser refererar vinet. Radering finns inte i UI.
-- Saldo ändras inte här. Startsaldo för ett nytt vin sätts med ett fält "Antal flaskor i lager" som anropar `record_stock_movement(..., 'restock', n)` efter att vinet skapats.
+- Saldo redigeras inte direkt. Startsaldo för ett nytt vin sätts med fältet "Antal flaskor i lager", och på redigeringssidan finns knappen **"Lägg till flaskor"** (inleverans). Båda anropar `record_stock_movement(..., 'restock', n)`. Det fulla lagergränssnittet kommer i del 3. *Mitt val, annars blir importerade och slutsålda viner kvar som "Slut för i kväll".*
 - Efter varje sparning: `revalidatePath('/menu')`.
 
 ### Import
@@ -92,7 +92,10 @@ Mobil och iPad först, samma mörka tema. Tabell på bred skärm, kort på smal.
 - `/admin/wines/import`: välj fil (.xlsx eller .csv) eller klistra in från kalkylark. Filen läses i webbläsaren (`read-excel-file` för .xlsx, `papaparse` för CSV och inklistrat). Inget laddas upp förrän användaren bekräftar.
 - **Kolumnmatchning:** första raden är rubriker. Kända rubriker matchas automatiskt, skiftlägesokänsligt och på svenska eller engelska (t.ex. "Artikelnummer"/"SKU" → `pos_sku`, "Namn"/"Name" → `name`, "Pris flaska" → `bottle_price_inc_vat`, "Inköpspris" → `purchase_price_ex_vat`). Användaren kan ändra matchningen med en rullista per kolumn eller välja "Ignorera".
 - **Förhandsvisning:** en rad per vin med status **Ny**, **Uppdateras** (samma `pos_sku` finns, ändrade fält markeras) eller **Fel** (med orsak). Rader med fel sparas inte.
-- **Uppdatering skriver bara över fält som har ett värde i filen.** Tomma celler lämnar befintliga värden orörda. Saldon ändras aldrig av importen.
+- **Uppdatering skriver bara över fält som har ett värde i filen.** Tomma celler lämnar befintliga värden orörda.
+- **Kolumnen "Antal flaskor"** (valfri) läggs till som inleverans (`restock`) för både nya och befintliga viner, och visas i förhandsvisningen som "+N flaskor". Saldot skrivs aldrig över. *Mitt val.*
+- **Inköpspris** är valfritt. Har raden ett pris skapas eller uppdateras `wine_costs`, annars lämnas den orörd.
+- **`is_active` och `is_by_the_glass`** kan importeras. Sant: ja, j, x, 1, true, yes. Falskt: nej, n, 0, false, no. Tom cell lämnar värdet orört. För nya viner är standard aktiv = ja och på glas = ja om glaspris finns. Ett annat värde ger Fel på raden. *Mitt val.*
 - **Spara:** en server action tar emot de validerade raderna och sparar allt i en transaktion via en ny RPC `import_wines(p_rows jsonb)` (admin-only, security definer, upsert på `pos_sku` för `wines` och `wine_costs`). Den returnerar antal nya och uppdaterade. Max 500 rader per import.
 - Viner som finns i registret men saknas i filen påverkas inte. *Mitt val, så att en ofullständig lista aldrig inaktiverar viner av misstag.*
 
@@ -106,8 +109,8 @@ Mobil och iPad först, samma mörka tema. Tabell på bred skärm, kort på smal.
 
 ## 11. Verifiering
 
-- pgTAP för 0002 och `import_wines` (ny, uppdatering som bara skriver ifyllda fält, staff nekas, anon nekas).
-- Enhetstester (Vitest) för: guidens urval, kolumnmatchning, radvalidering, TG-beräkning, filterlogik.
+- pgTAP för 0002 och `import_wines` (ny, uppdatering som bara skriver ifyllda fält, "Antal flaskor" ger restock-rörelse, rad utan pris skapar ingen `wine_costs`, staff nekas, anon nekas).
+- Enhetstester (Vitest) för: guidens urval (inklusive att Alkoholfritt aldrig ger alkoholhaltiga viner), kolumnmatchning, radvalidering, TG-beräkning, filterlogik.
 - End-to-end (Playwright) mot lokal Supabase med seed: `/menu` visar seed-vinerna utan JavaScript-fel, filter fungerar, guiden ger tre förslag, inloggning som admin, skapa vin, importera en CSV med en ny och en uppdaterad rad, staff nekas `/admin/wines`, ej inloggad skickas till `/login`.
 - `next build` utan fel och `tsc --noEmit` rent.
 
