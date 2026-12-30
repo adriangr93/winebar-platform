@@ -148,6 +148,7 @@ create table public.venue_settings (
   low_stock_threshold_bottles int not null default 3 check (low_stock_threshold_bottles >= 0),
   target_margin               numeric(4,3) not null default 0.730 check (target_margin between 0 and 1),
   vat_rate                    numeric(4,3) not null default 0.250 check (vat_rate between 0 and 1),
+  timezone                    text not null default 'Europe/Stockholm',
   updated_at                  timestamptz not null default now(),
   check (opening_time <= last_booking_time),
   check (outdoor_season_start is null or outdoor_season_end is null or outdoor_season_start <= outdoor_season_end)
@@ -634,5 +635,260 @@ begin
   end loop;
 
   return v_n;
+end;
+$$;
+
+
+-- =============================================================================
+-- 5. Boknings-RPC:er
+--
+-- Gäster läser aldrig tabellen bookings. De bokar via create_booking, som
+-- väljer bord åt dem (eller sätter dem på väntelistan), och läser eller avbokar
+-- med den hemliga cancel_token som skickas i bekräftelsemejlet.
+-- Bokningar serialiseras per dag med ett advisory lock, och exclusion
+-- constraint bookings_no_overlap är sista spärren mot dubbelbokning.
+-- =============================================================================
+
+-- Väljer det minsta lediga bordet. p_online_only = true för gästbokningar.
+-- Önskad zon först, annars inomhus. Uteservering bara under säsong.
+create or replace function public.pick_table(
+  p_date           date,
+  p_start          time,
+  p_end            time,
+  p_party_size     int,
+  p_preferred_zone public.table_zone,
+  p_online_only    boolean
+)
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select t.id
+  from public.tables t, public.venue_settings s
+  where t.is_active
+    and t.capacity >= p_party_size
+    and (not p_online_only or t.bookable_online)
+    and (t.zone = 'indoor'
+         or not p_online_only
+         or (s.outdoor_season_start is not null and s.outdoor_season_end is not null
+             and p_date between s.outdoor_season_start and s.outdoor_season_end))
+    and not exists (
+      select 1 from public.bookings b
+      where b.table_id = t.id
+        and b.status in ('confirmed', 'seated')
+        and tsrange(b.booking_date + b.start_time, b.booking_date + b.end_time)
+            && tsrange(p_date + p_start, p_date + p_end))
+  order by (t.zone = coalesce(p_preferred_zone, 'indoor')) desc, t.capacity, t.sort_order, t.name
+  limit 1;
+$$;
+
+create or replace function public.booking_result(p_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'id', b.id,
+    'status', b.status,
+    'cancel_token', b.cancel_token,
+    'booking_date', b.booking_date,
+    'start_time', b.start_time,
+    'end_time', b.end_time,
+    'party_size', b.party_size,
+    'table_name', t.name)
+  from public.bookings b left join public.tables t on t.id = b.table_id
+  where b.id = p_id;
+$$;
+
+-- Gästens bokning från /book. Får anropas av anon.
+-- Returnerar {id, status, cancel_token, booking_date, start_time, end_time, party_size, table_name}.
+-- Next.js skickar bekräftelsemejlet (Resend) med avbokningslänken.
+create or replace function public.create_booking(
+  p_date           date,
+  p_start_time     time,
+  p_party_size     int,
+  p_guest_name     text,
+  p_guest_email    text,
+  p_guest_phone    text,
+  p_notes          text default null,
+  p_preferred_zone public.table_zone default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  s          public.venue_settings;
+  v_now      timestamp;
+  v_end      time;
+  v_table    uuid;
+  v_largest  int;
+  v_id       uuid;
+begin
+  select * into s from public.venue_settings where id = 1;
+  v_now := now() at time zone s.timezone;
+
+  if coalesce(btrim(p_guest_name), '') = '' then
+    raise exception 'Namn krävs' using errcode = '22023';
+  end if;
+  if p_guest_email is null or p_guest_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
+    raise exception 'En giltig e-postadress krävs' using errcode = '22023';
+  end if;
+  if coalesce(btrim(p_guest_phone), '') = '' then
+    raise exception 'Telefonnummer krävs' using errcode = '22023';
+  end if;
+  if p_date is null or p_start_time is null or p_party_size is null or p_party_size < 1 then
+    raise exception 'Datum, tid och antal gäster krävs' using errcode = '22023';
+  end if;
+  if not (extract(isodow from p_date)::int = any (s.open_weekdays)) then
+    raise exception 'Vi har stängt den dagen' using errcode = '22023';
+  end if;
+  if p_start_time < s.opening_time or p_start_time > s.last_booking_time then
+    raise exception 'Bokningsbara tider är % till %', s.opening_time, s.last_booking_time using errcode = '22023';
+  end if;
+  if p_date + p_start_time <= v_now then
+    raise exception 'Tiden har redan passerat' using errcode = '22023';
+  end if;
+  if p_date > v_now::date + s.booking_horizon_days then
+    raise exception 'Det går att boka högst % dagar fram', s.booking_horizon_days using errcode = '22023';
+  end if;
+
+  select max(capacity) into v_largest from public.tables where is_active and bookable_online;
+  if p_party_size > s.max_party_size or p_party_size > coalesce(v_largest, 0) then
+    raise exception 'För sällskap större än % personer, ring oss', least(s.max_party_size, coalesce(v_largest, 0))
+      using errcode = '22023';
+  end if;
+
+  -- Sittningen slutar senast vid stängning.
+  v_end := least(p_start_time + make_interval(mins => s.sitting_minutes), s.closing_time);
+
+  perform pg_advisory_xact_lock(hashtext('booking:' || p_date::text));
+  v_table := public.pick_table(p_date, p_start_time, v_end, p_party_size, p_preferred_zone, true);
+
+  insert into public.bookings
+    (booking_date, start_time, end_time, party_size, table_id, preferred_zone,
+     guest_name, guest_email, guest_phone, notes, status)
+  values
+    (p_date, p_start_time, v_end, p_party_size, v_table, p_preferred_zone,
+     btrim(p_guest_name), lower(btrim(p_guest_email)), btrim(p_guest_phone), nullif(btrim(p_notes), ''),
+     case when v_table is null then 'waitlist' else 'confirmed' end::public.booking_status)
+  returning id into v_id;
+
+  return public.booking_result(v_id);
+end;
+$$;
+
+-- Personalens bokning: telefon, stora sällskap, walk-ins och manuell reserv.
+-- Följer inte reglerna för veckodag, tider, säsong eller gästantal, men kan
+-- aldrig dubbelboka ett bord. Utan p_table_id väljs ett bord bland alla
+-- aktiva bord (även drop-in-bord). Finns inget hamnar bokningen på väntelistan.
+create or replace function public.staff_create_booking(
+  p_date        date,
+  p_start_time  time,
+  p_party_size  int,
+  p_guest_name  text,
+  p_guest_email text default null,
+  p_guest_phone text default null,
+  p_notes       text default null,
+  p_table_id    uuid default null,
+  p_status      public.booking_status default 'confirmed',
+  p_end_time    time default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  s       public.venue_settings;
+  v_end   time;
+  v_table uuid;
+  v_id    uuid;
+begin
+  perform public.require_staff_or_service();
+  select * into s from public.venue_settings where id = 1;
+
+  if coalesce(btrim(p_guest_name), '') = '' then
+    raise exception 'Namn krävs' using errcode = '22023';
+  end if;
+  if p_status not in ('confirmed', 'seated', 'waitlist') then
+    raise exception 'En ny bokning kan inte ha status %', p_status using errcode = '22023';
+  end if;
+
+  v_end := coalesce(p_end_time, least(p_start_time + make_interval(mins => s.sitting_minutes), s.closing_time));
+  if v_end <= p_start_time then
+    v_end := '23:59:59';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('booking:' || p_date::text));
+
+  if p_status = 'waitlist' then
+    v_table := null;
+  elsif p_table_id is not null then
+    v_table := p_table_id;
+  else
+    v_table := public.pick_table(p_date, p_start_time, v_end, p_party_size, null, false);
+  end if;
+
+  begin
+    insert into public.bookings
+      (booking_date, start_time, end_time, party_size, table_id,
+       guest_name, guest_email, guest_phone, notes, status)
+    values
+      (p_date, p_start_time, v_end, p_party_size, v_table,
+       btrim(p_guest_name), lower(nullif(btrim(p_guest_email), '')), nullif(btrim(p_guest_phone), ''),
+       nullif(btrim(p_notes), ''),
+       case when v_table is null then 'waitlist' else p_status end)
+    returning id into v_id;
+  exception when exclusion_violation then
+    raise exception 'Bordet är redan bokat den tiden' using errcode = '23P01';
+  end;
+
+  return public.booking_result(v_id);
+end;
+$$;
+
+-- Gästens vy av sin bokning via länken i mejlet. Visar ingen persondata.
+create or replace function public.get_booking_by_token(p_token uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'booking_date', b.booking_date,
+    'start_time', b.start_time,
+    'party_size', b.party_size,
+    'status', b.status)
+  from public.bookings b
+  where b.cancel_token = p_token and b.anonymized_at is null;
+$$;
+
+-- Avbokning via länken i mejlet. Tillåten fram till starttiden.
+-- Returnerar true om bokningen avbokades.
+create or replace function public.cancel_booking_by_token(p_token uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_tz text;
+  v_n  int;
+begin
+  select timezone into v_tz from public.venue_settings where id = 1;
+  update public.bookings
+     set status = 'cancelled'
+   where cancel_token = p_token
+     and status in ('confirmed', 'waitlist')
+     and booking_date + start_time > (now() at time zone v_tz);
+  get diagnostics v_n = row_count;
+  return v_n > 0;
 end;
 $$;
