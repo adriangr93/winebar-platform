@@ -892,3 +892,224 @@ begin
   return v_n > 0;
 end;
 $$;
+
+
+-- =============================================================================
+-- 6. Vyer för marginalöversikten
+--
+-- security_invoker = true: RLS på underliggande tabeller gäller den som frågar.
+-- v_wine_margins bygger på wine_costs och ger därför bara rader för admin.
+-- TG = (pris exkl. moms − inköpspris) / pris exkl. moms.
+-- Glasets inköpspris = flaskans inköpspris × 15 / flaskstorlek.
+-- =============================================================================
+
+create view public.v_wine_margins with (security_invoker = true) as
+select
+  w.id as wine_id,
+  w.pos_sku,
+  w.name,
+  w.style,
+  c.purchase_price_ex_vat,
+  round(w.bottle_price_inc_vat / (1 + s.vat_rate), 2) as bottle_price_ex_vat,
+  round(w.glass_price_inc_vat / (1 + s.vat_rate), 2) as glass_price_ex_vat,
+  (w.bottle_price_inc_vat / (1 + s.vat_rate) - c.purchase_price_ex_vat)
+    / nullif(w.bottle_price_inc_vat / (1 + s.vat_rate), 0) as bottle_margin,
+  (w.glass_price_inc_vat / (1 + s.vat_rate) - c.purchase_price_ex_vat * 15 / w.bottle_size_cl)
+    / nullif(w.glass_price_inc_vat / (1 + s.vat_rate), 0) as glass_margin,
+  s.target_margin,
+  ((w.bottle_price_inc_vat / (1 + s.vat_rate) - c.purchase_price_ex_vat)
+    / nullif(w.bottle_price_inc_vat / (1 + s.vat_rate), 0)) < s.target_margin as bottle_below_target
+from public.wines w
+join public.wine_costs c on c.wine_id = w.id
+cross join public.venue_settings s;
+
+-- Försäljning senaste 30 dagarna per vin (nettovolym efter returer).
+create view public.v_sales_last_30d with (security_invoker = true) as
+select
+  w.id as wine_id,
+  w.pos_sku,
+  w.name,
+  count(*) filter (where m.movement_type = 'pos_sale_glass') as glass_sales,
+  coalesce(sum(-m.quantity_cl / w.bottle_size_cl) filter (where m.movement_type = 'pos_sale_bottle'), 0) as bottles_sold,
+  coalesce(sum(-m.quantity_cl) filter (where m.movement_type in ('pos_sale_glass', 'pos_sale_bottle', 'pos_refund')), 0) as net_cl_sold,
+  coalesce(sum(m.unit_price_inc_vat) filter (where m.movement_type in ('pos_sale_glass', 'pos_sale_bottle')), 0) as revenue_inc_vat
+from public.wines w
+join public.inventory_movements m on m.wine_id = w.id
+where m.created_at >= now() - interval '30 days'
+group by w.id, w.pos_sku, w.name;
+
+-- Aktiva viner med lågt saldo (förseglade flaskor under tröskeln).
+create view public.v_low_stock with (security_invoker = true) as
+select w.id as wine_id, w.pos_sku, w.name, w.stock_bottles_sealed, w.stock_open_cl, w.is_sold_out
+from public.wines w
+cross join public.venue_settings s
+where w.is_active and w.stock_bottles_sealed < s.low_stock_threshold_bottles;
+
+-- Svinn senaste 30 dagarna. Värdet syns bara för admin (kräver wine_costs).
+create view public.v_spoilage_30d with (security_invoker = true) as
+select
+  w.id as wine_id,
+  w.pos_sku,
+  w.name,
+  sum(-m.quantity_cl) as spoiled_cl,
+  round(sum(-m.quantity_cl / w.bottle_size_cl * c.purchase_price_ex_vat), 2) as spoiled_value_ex_vat
+from public.inventory_movements m
+join public.wines w on w.id = m.wine_id
+left join public.wine_costs c on c.wine_id = w.id
+where m.movement_type = 'spoilage' and m.created_at >= now() - interval '30 days'
+group by w.id, w.pos_sku, w.name;
+
+
+-- =============================================================================
+-- 7. GDPR-gallring och schemaläggning
+-- =============================================================================
+
+-- Tar bort persondata från bokningar äldre än booking_retention_days.
+-- Datum, tid, antal och status sparas för statistik. Returnerar antal rader.
+create or replace function public.anonymize_old_bookings()
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_days int;
+  v_n    int;
+begin
+  if not (public.is_service_role() or public.is_admin()) then
+    raise exception 'Behörighet saknas' using errcode = '42501';
+  end if;
+  select booking_retention_days into v_days from public.venue_settings where id = 1;
+  update public.bookings
+     set guest_name = 'Anonymiserad', guest_email = null, guest_phone = null,
+         notes = null, anonymized_at = now()
+   where anonymized_at is null
+     and booking_date < current_date - v_days;
+  get diagnostics v_n = row_count;
+  return v_n;
+end;
+$$;
+
+-- Kör gallringen varje natt kl. 04:00 UTC med pg_cron. I Supabase finns
+-- pg_cron i databasen postgres. Saknas tillägget (t.ex. i en testdatabas)
+-- hoppas schemaläggningen över med ett meddelande.
+do $$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    begin
+      create extension if not exists pg_cron;
+      perform cron.schedule('anonymize-old-bookings', '0 4 * * *', 'select public.anonymize_old_bookings()');
+    exception when others then
+      raise notice 'pg_cron kunde inte schemaläggas (%). Aktivera pg_cron och kör cron.schedule manuellt, se docs/drift.md.', sqlerrm;
+    end;
+  end if;
+end;
+$$;
+
+
+-- =============================================================================
+-- 8. Row Level Security och rättigheter
+--
+-- anon          = gäst utan inloggning (vinlista, bokning)
+-- authenticated = inloggad användare. Vad den får styrs av staff_profiles via
+--                 is_staff() och is_admin(). En inloggad användare utan profil
+--                 har samma rättigheter som anon.
+-- service_role  = servern (kassans webhook). Går förbi RLS.
+-- Saldon och bokningar ändras av gäster och personal bara via RPC:erna ovan.
+-- =============================================================================
+
+alter table public.staff_profiles       enable row level security;
+alter table public.venue_settings       enable row level security;
+alter table public.wines                enable row level security;
+alter table public.wine_costs           enable row level security;
+alter table public.inventory_movements  enable row level security;
+alter table public.inventory_counts     enable row level security;
+alter table public.pos_unmatched_events enable row level security;
+alter table public.tables               enable row level security;
+alter table public.bookings             enable row level security;
+
+-- staff_profiles: var och en ser sin egen profil, admin hanterar alla.
+create policy staff_profiles_select on public.staff_profiles
+  for select to authenticated using (user_id = auth.uid() or public.is_admin());
+create policy staff_profiles_admin on public.staff_profiles
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- venue_settings: alla läser (bokningssidan behöver öppettider), admin ändrar.
+create policy venue_settings_select on public.venue_settings
+  for select to anon, authenticated using (true);
+create policy venue_settings_update on public.venue_settings
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- wines: gäster ser aktiva viner, personal ser alla, bara admin redigerar.
+create policy wines_select on public.wines
+  for select to anon, authenticated using (is_active or public.is_staff());
+create policy wines_admin_insert on public.wines
+  for insert to authenticated with check (public.is_admin());
+create policy wines_admin_update on public.wines
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy wines_admin_delete on public.wines
+  for delete to authenticated using (public.is_admin());
+
+-- wine_costs: bara admin.
+create policy wine_costs_admin on public.wine_costs
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- inventory_movements: personal läser. Skrivs bara via RPC.
+create policy inventory_movements_select on public.inventory_movements
+  for select to authenticated using (public.is_staff());
+
+-- inventory_counts: bara admin läser (avvikelsen i kronor avslöjar inköpspris).
+create policy inventory_counts_select on public.inventory_counts
+  for select to authenticated using (public.is_admin());
+
+-- pos_unmatched_events: admin följer upp.
+create policy pos_unmatched_events_select on public.pos_unmatched_events
+  for select to authenticated using (public.is_admin());
+
+-- tables: gäster ser aktiva bord, personal ser alla, admin hanterar.
+create policy tables_select on public.tables
+  for select to anon, authenticated using (is_active or public.is_staff());
+create policy tables_admin on public.tables
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- bookings: bara personal läser och ändrar (status, bord). Admin tar bort.
+-- Nya bokningar skapas via create_booking / staff_create_booking.
+create policy bookings_staff_select on public.bookings
+  for select to authenticated using (public.is_staff());
+create policy bookings_staff_update on public.bookings
+  for update to authenticated using (public.is_staff()) with check (public.is_staff());
+create policy bookings_admin_delete on public.bookings
+  for delete to authenticated using (public.is_admin());
+
+-- ---------- Rättigheter på funktioner ----------
+-- Supabase ger normalt anon och authenticated rätt att köra alla nya
+-- funktioner. Här stängs allt först och öppnas sedan funktion för funktion.
+revoke execute on all functions in schema public from public, anon, authenticated;
+
+-- Hjälpfunktioner som RLS-policies anropar.
+grant execute on function public.is_staff(), public.is_admin(), public.is_service_role()
+  to anon, authenticated, service_role;
+
+-- Gästens bokningsflöde.
+grant execute on function
+  public.create_booking(date, time, int, text, text, text, text, public.table_zone),
+  public.get_booking_by_token(uuid),
+  public.cancel_booking_by_token(uuid)
+  to anon, authenticated, service_role;
+
+-- Personal och server. Behörigheten kontrolleras också inne i varje funktion.
+grant execute on function
+  public.record_glass_sale(uuid, numeric, text, numeric),
+  public.record_bottle_sale(uuid, int, text, numeric),
+  public.record_pos_refund(text, text),
+  public.record_stock_movement(uuid, public.movement_type, int, numeric, text),
+  public.submit_inventory_count(date, jsonb),
+  public.staff_create_booking(date, time, int, text, text, text, text, uuid, public.booking_status, time)
+  to authenticated, service_role;
+
+-- Gallringen körs av servern (pg_cron) eller av admin.
+grant execute on function public.anonymize_old_bookings() to authenticated, service_role;
+
+-- Interna hjälpfunktioner (stock_result, lock_wine, pick_table, booking_result,
+-- require_staff_or_service, set_updated_at) anropas bara inifrån andra
+-- funktioner och är inte öppna för anon eller authenticated.
