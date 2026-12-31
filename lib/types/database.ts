@@ -348,6 +348,9 @@ isOneToOne: true
 "record_pos_refund":
 { Args: { "p_external_ref": string,"p_original_external_ref": string,"p_quantity"?: number }; Returns: Json
                            },
+"record_delivery":
+{ Args: { "p_note"?: string,"p_rows": Json }; Returns: number
+                           },
 "record_stock_movement":
 { Args: { "p_bottles"?: number,"p_cl"?: number,"p_note"?: string,"p_type": Database["public"]['Enums']["movement_type"],"p_wine_id": string }; Returns: Json
                            },
