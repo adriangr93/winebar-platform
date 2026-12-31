@@ -8,7 +8,7 @@ Plattformen **ersätter inte** kassasystem, kortinlösen, bokföring, lön eller
 
 ## Läget just nu
 
-Klart: databasen, vinlistan, vinregistret och bordsbokningen. Lager/inventering och marginalöversikt byggs i den ordningen.
+Klart: databasen, vinlistan, vinregistret, bordsbokningen och lagret med inventering. Nästa del är marginalöversikten.
 
 | Sida | Vem | Vad |
 |---|---|---|
@@ -18,12 +18,16 @@ Klart: databasen, vinlistan, vinregistret och bordsbokningen. Lager/inventering 
 | `/book/cancel/<token>` | gäst | avbokning från länken i mejlet (bara med knappen) |
 | `/integritet` | gäst | integritetspolicy för bokningen |
 | `/admin/bookings` | personal, ägare | kvällens bokningar: till bords, uteblev, avboka, flytta bord, väntelista, telefonbokning och walk-in, live |
+| `/admin/inventory` | personal, ägare | saldo per vin, inleverans, svinn, provning och justering. Ägaren ser lagervärdet |
+| `/admin/inventory/[id]` | personal, ägare | ett vins lagerhistorik |
+| `/admin/inventory/inleverans` | personal, ägare | leverans med flera viner, sparas i en transaktion |
+| `/admin/inventory/count` | personal, ägare | månadsinventering med utkast i webbläsaren. Ägaren ser avvikelsen i kronor |
 | `/login` | personal, ägare | inloggning med e-post och lösenord |
 | `/admin/wines` | ägare | vinregistret: sök, skapa, ändra, lägg till flaskor, dölj/visa |
 | `/admin/wines/import` | ägare | importera viner från Excel (.xlsx) eller CSV med förhandsvisning |
 
 - `supabase/migrations/`: tabeller, enums, index, triggers, RLS och alla RPC:er
-- `supabase/tests/`: pgTAP-tester för databasen (104 st)
+- `supabase/tests/`: pgTAP-tester för databasen (117 st)
 - `lib/**/*.test.ts`: enhetstester (Vitest), `e2e/`: webbläsartester (Playwright)
 - `docs/superpowers/specs/`: designen, `docs/drift.md`: driftmanual
 
@@ -43,6 +47,7 @@ All affärslogik ligger i databasen som SQL-funktioner, så den fungerar likadan
 | `record_glass_sale` | kassa/personal | drar 15 cl (eller 7,5 cl), öppnar ny flaska automatiskt |
 | `record_bottle_sale`, `record_pos_refund` | kassa/personal | flaskförsäljning och returer |
 | `record_stock_movement` | personal | inleverans, svinn, personalprovning, justering |
+| `record_delivery` | personal | leverans med flera viner i en transaktion |
 | `submit_inventory_count` | personal | månadsinventering med värderad avvikelse |
 | `anonymize_old_bookings` | pg_cron | GDPR-gallring varje natt |
 

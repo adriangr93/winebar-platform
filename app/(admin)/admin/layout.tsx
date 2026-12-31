@@ -11,6 +11,7 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
         <nav className="flex flex-wrap items-center gap-4 text-[15px]">
           <span className="font-display text-xl font-semibold text-fg">Vinbaren</span>
           {staff && <Link href="/admin/bookings">Bokningar</Link>}
+          {staff && <Link href="/admin/inventory">Lager</Link>}
           {staff?.role === "admin" && <Link href="/admin/wines">Vinregister</Link>}
           <Link href="/menu">Vinlistan</Link>
         </nav>

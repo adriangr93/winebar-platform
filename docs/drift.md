@@ -32,6 +32,8 @@ Försäljningen kommer in via `/api/webhooks/pos`. Om den har legat nere:
 
 ## Justera lager manuellt
 
+I vanliga fall: `/admin/inventory` → knapparna Inleverans, Svinn, Provning och Justera på vinet. En leverans med flera viner läggs in på `/admin/inventory/inleverans`. Om sidan inte fungerar, skriv upp det på papper och lägg in det i Supabase Studio (SQL Editor) när det går:
+
 ```sql
 select record_stock_movement('<wine_id>', 'restock', 12, 0, 'Leverans fakt 1234');   -- in 12 flaskor
 select record_stock_movement('<wine_id>', 'spoilage', 0, 40, 'Oxiderad');           -- svinn 40 cl
@@ -42,6 +44,10 @@ select record_stock_movement('<wine_id>', 'manual_adjustment', -1, 0, 'Trasig fl
 Ändra aldrig `stock_bottles_sealed` eller `stock_open_cl` direkt med `update`. Då saknas en rad i `inventory_movements`, och historiken stämmer inte.
 
 Ett negativt `stock_open_cl` betyder att kassan sålt mer än plattformen trodde fanns. Det rättas vid inventering.
+
+## Månadsinventering
+
+`/admin/inventory/count`. Räkna förseglade flaskor och uppskatta öppnade med knapparna ¼, ½, ¾ (plus cl vid behov). Det som fylls i sparas i webbläsaren på just den enheten tills man trycker "Skicka", så en låst iPad eller tappat nät gör inget, men byt inte enhet mitt i. Bara ifyllda viner skickas, så inventeringen kan göras i omgångar samma dag. Räknas samma vin igen samma dag skrivs den förra räkningen över. Ägaren ser avvikelsen i kronor längst ner på sidan.
 
 ## Lägga in en bokning manuellt
 

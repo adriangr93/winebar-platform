@@ -10,9 +10,9 @@ export function AddBottles({ wineId }: { wineId: string }) {
   return (
     <form action={action} className="flex flex-wrap items-end gap-3">
       <input type="hidden" name="wine_id" value={wineId} />
-      <div className="flex flex-col gap-1.5">
+      <div className="flex w-32 flex-col gap-1.5">
         <label htmlFor="bottles" className="text-sm font-medium text-muted">Lägg till flaskor (inleverans)</label>
-        <Input id="bottles" name="bottles" inputMode="numeric" className="w-32" placeholder="Antal" />
+        <Input id="bottles" name="bottles" inputMode="numeric" placeholder="Antal" />
       </div>
       <Button type="submit" variant="outline" disabled={pending}>Lägg till</Button>
       {state.error && <p className="w-full text-sm text-danger" role="alert">{state.error}</p>}
