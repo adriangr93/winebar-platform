@@ -139,7 +139,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/admin/
       <section aria-labelledby="bridge" className="flex flex-col gap-3">
         <h2 id="bridge" className="font-display text-2xl font-semibold">Teori mot verklighet</h2>
         <div className="grid gap-4 lg:grid-cols-2">
-          <table className={`${card} w-full text-[15px]`}>
+          <div className={card}><table className="w-full text-[15px]">
             <tbody>
               <tr><td className="py-1.5">Teoretisk bruttovinst</td><td className="py-1.5 text-right">{formatKr(c.theoretical_profit)}</td><td className="w-20 py-1.5 text-right text-faint">{formatPercent(c.theoretical_margin)}</td></tr>
               <tr><td className="py-1.5 text-muted">− Svinn</td><td className="py-1.5 text-right text-muted">{formatKr(-c.spoilage_cost)}</td><td /></tr>
@@ -154,7 +154,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/admin/
                 <td className={`pt-2 text-right ${TONE[marginTone(c.actual_margin, target)]}`}>{formatPercent(c.actual_margin)}</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
           <div className={card}>
             <h3 className="mb-2 font-medium">Störst avvikelse per vin</h3>
             {o.variance.length === 0 ? (

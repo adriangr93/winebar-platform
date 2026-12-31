@@ -109,3 +109,15 @@ Prova återställningen mot ett tomt testprojekt minst en gång per halvår.
 scripts/test-db.sh            # kör migrationen och alla pgTAP-tester i Docker
 scripts/test-db.sh --seed     # med exempeldata
 ```
+
+## Testförsäljning för marginalöversikten (bara lokalt)
+
+Innan kassan är kopplad finns ingen försäljning. För att se `/admin/dashboard` fylld lokalt:
+
+```bash
+npx supabase db reset
+psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f scripts/demo-sales.sql
+```
+
+Skriptet skapar cirka 12 veckors påhittad försäljning, svinn, provning och en inventering, märkt `DEMO`.
+Kör det aldrig mot produktionsdatabasen.

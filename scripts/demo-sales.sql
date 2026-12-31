@@ -47,7 +47,7 @@ select w.id,
        'DEMO'
   from generate_series(current_date - 83, current_date - 1, interval '1 day') d
   cross join public.wines w
-  cross join lateral generate_series(1, 4 + floor(random() * (case w.pos_sku when 'V002' then 14 when 'DEMO1' then 12 else 9 end))::int) n
+  cross join lateral generate_series(1, 4 + floor(0 * extract(day from d) + random() * (case w.pos_sku when 'V002' then 14 when 'DEMO1' then 12 else 9 end))::int) n
  where extract(isodow from d) between 2 and 6
    and w.is_by_the_glass and w.glass_price_inc_vat is not null;
 
@@ -55,7 +55,7 @@ insert into public.inventory_movements (wine_id, created_at, movement_type, quan
 select w.id, d + time '19:00' + (random() * interval '4 hours'), 'pos_sale_bottle', -w.bottle_size_cl, w.bottle_price_inc_vat, 'DEMO'
   from generate_series(current_date - 83, current_date - 1, interval '1 day') d
   cross join public.wines w
-  cross join lateral generate_series(1, floor(random() * 2.4)::int) n
+  cross join lateral generate_series(1, floor(random() * 2.4 + 0 * extract(day from d) + 0 * w.bottle_size_cl)::int) n
  where extract(isodow from d) between 2 and 6
    and w.pos_sku <> 'DEMO2'
    and n > 0;
@@ -80,7 +80,7 @@ select id, now() - interval '120 days', 'pos_sale_bottle', -75, 1200, 'DEMO' fro
 
 -- Månadsinventering för fyra veckor sedan: det fattas vin (spill, generösa glas).
 insert into public.inventory_counts (count_date, wine_id, expected_bottles, counted_bottles, expected_open_cl, counted_open_cl, variance_value_ex_vat)
-select current_date - 28, w.id, w.stock_bottles_sealed, w.stock_bottles_sealed, 60, 60 - v.missing_cl,
+select current_date - 28, w.id, w.stock_bottles_sealed, w.stock_bottles_sealed, 60 + v.missing_cl, 60,
        round(-v.missing_cl / w.bottle_size_cl * c.purchase_price_ex_vat, 2)
   from public.wines w
   join public.wine_costs c on c.wine_id = w.id
