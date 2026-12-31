@@ -47,6 +47,12 @@ isOneToOne: false
       foreignKeyName: "inventory_counts_wine_id_fkey"
       columns: ["wine_id"]
 isOneToOne: false
+      referencedRelation: "v_price_targets"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_counts_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
       referencedRelation: "v_sales_last_30d"
       referencedColumns: ["wine_id"]
     },{
@@ -88,10 +94,22 @@ isOneToOne: false
       referencedRelation: "inventory_movements"
       referencedColumns: ["id"]
     },{
+      foreignKeyName: "inventory_movements_refers_to_fkey"
+      columns: ["refers_to"]
+isOneToOne: false
+      referencedRelation: "v_margin_lines"
+      referencedColumns: ["movement_id"]
+    },{
       foreignKeyName: "inventory_movements_wine_id_fkey"
       columns: ["wine_id"]
 isOneToOne: false
       referencedRelation: "v_low_stock"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "v_price_targets"
       referencedColumns: ["wine_id"]
     },{
       foreignKeyName: "inventory_movements_wine_id_fkey"
@@ -117,6 +135,32 @@ isOneToOne: false
 isOneToOne: false
       referencedRelation: "wines"
       referencedColumns: ["id"]
+    }
+                  ]
+                },"movement_costs": {
+                  Row: {
+                    "cost_per_cl_ex_vat": number,"movement_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "cost_per_cl_ex_vat": number,"movement_id": string
+                  }
+                  Update: {
+                    "cost_per_cl_ex_vat"?: number,"movement_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "movement_costs_movement_id_fkey"
+      columns: ["movement_id"]
+isOneToOne: true
+      referencedRelation: "inventory_movements"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "movement_costs_movement_id_fkey"
+      columns: ["movement_id"]
+isOneToOne: true
+      referencedRelation: "v_margin_lines"
+      referencedColumns: ["movement_id"]
     }
                   ]
                 },"pos_unmatched_events": {
@@ -197,6 +241,12 @@ isOneToOne: true
       foreignKeyName: "wine_costs_wine_id_fkey"
       columns: ["wine_id"]
 isOneToOne: true
+      referencedRelation: "v_price_targets"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "wine_costs_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: true
       referencedRelation: "v_sales_last_30d"
       referencedColumns: ["wine_id"]
     },{
@@ -239,6 +289,58 @@ isOneToOne: true
             "v_low_stock": {
                   Row: {
                     "is_sold_out": boolean | null,"name": string,"pos_sku": string,"stock_bottles_sealed": number,"stock_open_cl": number,"wine_id": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v_margin_lines": {
+                  Row: {
+                    "cl_out": number | null,"cogs_ex_vat": number | null,"created_at": string,"is_unpriced": boolean | null,"local_date": string | null,"loss_cost_ex_vat": number | null,"movement_id": string,"movement_type": Database["public"]['Enums']["movement_type"],"revenue_ex_vat": number | null,"sale_type": Database["public"]['Enums']["movement_type"] | null,"wine_id": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    {
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "v_low_stock"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "v_price_targets"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "v_sales_last_30d"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "v_spoilage_30d"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "v_wine_margins"
+      referencedColumns: ["wine_id"]
+    },{
+      foreignKeyName: "inventory_movements_wine_id_fkey"
+      columns: ["wine_id"]
+isOneToOne: false
+      referencedRelation: "wines"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"v_price_targets": {
+                  Row: {
+                    "bottle_margin": number | null,"bottle_price_for_target": number | null,"bottle_price_inc_vat": number,"glass_margin": number | null,"glass_price_for_target": number | null,"glass_price_inc_vat": number | null,"is_active": boolean,"is_by_the_glass": boolean,"name": string,"pos_sku": string,"producer": string | null,"purchase_price_ex_vat": number | null,"style": Database["public"]['Enums']["wine_style"],"target_margin": number,"wine_id": string
                   }
                   ComputedFields: never
                   Relationships: [
@@ -336,20 +438,26 @@ isOneToOne: true
         isOneToOne: true
         isSetofReturn: false
       } },
+"margin_overview":
+{ Args: { "p_from": string,"p_to": string }; Returns: Json
+                           },
+"margin_summary":
+{ Args: { "p_from": string,"p_to": string }; Returns: Json
+                           },
 "pick_table":
 { Args: { "p_date": string,"p_end": string,"p_online_only": boolean,"p_party_size": number,"p_preferred_zone": Database["public"]['Enums']["table_zone"],"p_start": string }; Returns: string
                            },
 "record_bottle_sale":
 { Args: { "p_external_ref"?: string,"p_quantity"?: number,"p_unit_price"?: number,"p_wine_id": string }; Returns: Json
                            },
+"record_delivery":
+{ Args: { "p_note"?: string,"p_rows": Json }; Returns: number
+                           },
 "record_glass_sale":
 { Args: { "p_external_ref"?: string,"p_quantity_cl"?: number,"p_unit_price"?: number,"p_wine_id": string }; Returns: Json
                            },
 "record_pos_refund":
 { Args: { "p_external_ref": string,"p_original_external_ref": string,"p_quantity"?: number }; Returns: Json
-                           },
-"record_delivery":
-{ Args: { "p_note"?: string,"p_rows": Json }; Returns: number
                            },
 "record_stock_movement":
 { Args: { "p_bottles"?: number,"p_cl"?: number,"p_note"?: string,"p_type": Database["public"]['Enums']["movement_type"],"p_wine_id": string }; Returns: Json
