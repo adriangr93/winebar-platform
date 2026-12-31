@@ -58,7 +58,7 @@ Under bryggan en tabell över de viner med störst avvikelse i kronor (svinn + i
 
 ### 3. Trend
 Faktisk och teoretisk TG per vecka för de senaste 12 veckorna, med målet som en linje. Enkel SVG, inget
-diagrambibliotek. Glas räknas på 15 cl som i `v_wine_margins`. Veckor utan försäljning visas som tomma, inte som noll.
+diagrambibliotek. Veckor utan försäljning visas som tomma, inte som noll.
 
 ### 4. Sortiment
 Tabell per vin för perioden, sorterbar: sålda glas, sålda flaskor, intäkt, bruttovinst i kr, TG, andel av
@@ -71,7 +71,7 @@ Förvald sortering: bruttovinst i kronor, störst först. Etiketter:
 ### 5. Prislistan mot målet
 Alla aktiva viner: inköpspris, flaskpris, flask-TG, glaspris, glas-TG och **pris som krävs för 73 %**
 (flaska avrundat uppåt till hel tia, glas uppåt till hel femma; byggarens val). Viner under målet först och i rött. Viner utan
-inköpspris listas separat som "Saknar inköpspris". Klick på ett vin öppnar det i vinregistret. Den här delen beror
+inköpspris listas separat som "Saknar inköpspris". Glas räknas på 15 cl som i `v_wine_margins`. Klick på ett vin öppnar det i vinregistret. Den här delen beror
 inte på försäljning och är full redan innan kassan är kopplad.
 
 ### Tomt läge
